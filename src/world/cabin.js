@@ -4,12 +4,14 @@ import { batchStaticMeshes } from '../core/staticMeshes.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { on, state } from '../core/state.js';
+import { qualityProfiles } from '../core/quality.js';
 import { createShipExterior } from './shipExterior.js';
 import { compassRose, createWantedPosters } from './maritimeArt.js';
 import { createNegativeHollows } from '../props/hollows.js';
 import { createDeckReflection, deckReflectionLayer } from './deckReflection.js';
 import { addAftFixtures } from './aftFixtures.js';
 import { addRightEquipmentWall } from './equipmentWall.js';
+import { createCabinDust } from './cabinDust.js';
 
 export const CABIN_SIZE = Object.freeze({ width: 8, height: 3.4, depth: 7 });
 
@@ -51,9 +53,9 @@ function archivalPanel(kind) {
   const wood = kind === 'wood';
   const rand = seededRandom(wood ? 22749 : 71053);
   const gradient = paint.createLinearGradient(0, 0, 0, size);
-  gradient.addColorStop(0, wood ? '#8b5539' : '#69584b');
-  gradient.addColorStop(0.46, wood ? '#925f43' : '#746256');
-  gradient.addColorStop(1, wood ? '#75462f' : '#5d5048');
+  gradient.addColorStop(0, wood ? '#77503d' : '#69584b');
+  gradient.addColorStop(0.46, wood ? '#8b6049' : '#746256');
+  gradient.addColorStop(1, wood ? '#684533' : '#5d5048');
   for (const [ctx, color] of [[paint, gradient], [rough, wood ? '#a7a7a7' : '#a9a9a9'], [bump, '#8a8a8a']]) {
     ctx.fillStyle = color;
     ctx.fillRect(0, 0, size, size);
@@ -63,13 +65,19 @@ function archivalPanel(kind) {
     const y = rand() * size;
     const x = -43 + rand() * 555;
     const length = (wood ? 55 : 102) + rand() * (wood ? 240 : 398);
-    const wave = wood ? (rand() - 0.5) * 22 : (rand() - 0.5) * 2.4;
+    const wave = (rand() - .5) * (wood ? 4 : 1.2);
     const light = rand() > 0.63;
     paint.strokeStyle = light ? 'rgba(238,198,151,.13)' : 'rgba(29,17,14,.22)';
     bump.strokeStyle = light ? 'rgba(205,205,205,.16)' : 'rgba(44,44,44,.17)';
     const path = new Path2D();
-    path.moveTo(x, y);
-    path.bezierCurveTo(x + length * 0.31, y + wave, x + length * 0.70, y - wave * 0.63, x + length, y + wave * 0.26);
+    // Neighbouring fibres bend together through the cut.
+    for (let j = 0; j <= 12; j++) {
+      const u = x + length * j / 12;
+      const v = wood ? y + 2 * Math.sin(.012 * u + .038 * y) +
+        3 * Math.cos(.018 * u - .021 * y) + wave * Math.sin(j * Math.PI / 12) : y + wave * j / 12;
+      if (j) path.lineTo(u, v);
+      else path.moveTo(u, v);
+    }
     paint.lineWidth = bump.lineWidth = 0.35 + rand() * 1.55;
     paint.stroke(path);
     if (i % 2 === 0) bump.stroke(path);
@@ -83,18 +91,6 @@ function archivalPanel(kind) {
     rough.fillStyle = bright ? 'rgba(228,228,228,.25)' : 'rgba(85,85,85,.19)';
     rough.fillRect(x, y, 1.5 + rand() * 1.9, 1.4);
   }
-  if (wood) {
-    for (const [x, y, span] of [[142, 119, 37], [382, 346, 51]]) {
-      for (let i = 1; i < 8; i++) {
-        paint.strokeStyle = i % 2 ? 'rgba(47,26,18,.24)' : 'rgba(185,118,76,.24)';
-        paint.lineWidth = 0.9 + i * 0.10;
-        paint.beginPath();
-        paint.ellipse(x, y, span + i * 6.2, 2.2 + i * 1.62, 0.08, 0, 2 * Math.PI);
-        paint.stroke();
-      }
-    }
-  }
-
   for (const [x0, y0, x1, y1] of [[0, 0, 42, 0], [512, 0, 468, 0], [0, 0, 0, 38], [0, 512, 0, 472]]) {
     const edge = paint.createLinearGradient(x0, y0, x1, y1);
     edge.addColorStop(0, 'rgba(13,9,10,0.52)');
@@ -111,7 +107,7 @@ function archivalPanel(kind) {
 
   return new THREE.MeshStandardMaterial({
     map: canvasMap(paint, true), roughnessMap: canvasMap(rough), bumpMap: canvasMap(bump),
-    roughness: 1, bumpScale: wood ? 0.013 : 0.010, metalness: wood ? 0.04 : 0.55,
+    roughness: wood ? .86 : .82, bumpScale: wood ? .004 : .003, metalness: wood ? 0.04 : 0.55,
   });
 }
 
@@ -169,11 +165,32 @@ function compositeDeckMaterial(width, depth, envMap) {
     return map;
   }
 
-  return new THREE.MeshStandardMaterial({
-    color: 0x060608, envMap, envMapIntensity: .22,
+  // Keep the original maps for FLOW and vary the film finish per tile and fibre.
+  const worn = makeCanvas(size);
+  const pixels = rough.getImageData(0, 0, size, size);
+  const wear = seededRandom(7632);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const x = (i / 4) % size, y = Math.floor(i / (4 * size));
+    const base = pixels.data[i + 1];
+    const grain = (wear() - .5) * 31 + 6 * Math.sin(.12 * x + 2 * Math.sin(.044 * y));
+    pixels.data[i + 1] = THREE.MathUtils.clamp(70 + (base - 53) * 2.6 + grain, 46, 107);
+  }
+  worn.putImageData(pixels, 0, 0);
+  const filmRough = tiledMap(worn);
+  const deck = new THREE.MeshStandardMaterial({
+    color: 0x24202a, envMap, envMapIntensity: .22,
     map: tiledMap(paint, true), roughnessMap: tiledMap(rough), bumpMap: tiledMap(bump), bumpScale: .004,
     metalness: .08, roughness: 1,
   });
+  const original = deck.roughnessMap;
+  function sync(quality) {
+    const film = quality === 'CINEMA';
+    deck.roughnessMap = film ? filmRough : original;
+    deck.bumpScale = film ? .011 : .004;
+  }
+  on('quality', sync);
+  sync(state.quality);
+  return deck;
 }
 
 function roundedRect(path, width, height, radius) {
@@ -191,13 +208,40 @@ function roundedRect(path, width, height, radius) {
   return path;
 }
 
-function ring(outer, inner, depth) {
+function ring(outer, inner, depth, recessUV = false) {
   const shape = roundedRect(new THREE.Shape(), ...outer);
   shape.holes.push(roundedRect(new THREE.Path(), ...inner));
   const geometry = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 16 });
-  const { position, uv } = geometry.attributes;
-  for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + position.getX(i) / outer[0], 0.5 + position.getY(i) / outer[1]);
+  const { position, normal, uv } = geometry.attributes;
+  for (let i = 0; i < uv.count; i++) {
+    // Unwrap the inner reveal into the unused center of the trim texture.
+    const inset = recessUV && Math.abs(normal.getZ(i)) < .5 ? depth - position.getZ(i) : 0;
+    uv.setXY(i, .5 + position.getX(i) * (1 - 2 * inset / inner[0]) / outer[0],
+      .5 + position.getY(i) * (1 - 2 * inset / inner[1]) / outer[1]);
+  }
   return geometry;
+}
+
+function windowTrim(frame, outer, aperture) {
+  // Bake the falloff of the light strip into the existing frame UVs. The
+  // actual opening and glass stay clear, including on the way out of the cabin.
+  const scale = 128;
+  const ctx = makeCanvas(Math.round(outer[0] * scale), Math.round(outer[1] * scale));
+  ctx.translate(ctx.canvas.width / 2, ctx.canvas.height / 2);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-outer[0], -outer[1], 2 * outer[0], 2 * outer[1]);
+  const outline = roundedRect(new Path2D(), ...aperture);
+  for (let i = 48; i > 0; i--) {
+    const distance = i / 160;
+    const falloff = .72 * Math.exp(-distance / .046) + .23 * Math.exp(-distance / .14);
+    ctx.strokeStyle = `hsl(0 0% ${100 * falloff}%)`;
+    ctx.lineWidth = 2 * distance;
+    ctx.stroke(outline);
+  }
+  const trim = frame.clone();
+  trim.emissiveMap = canvasMap(ctx);
+  return trim;
 }
 
 function leafGeometry() {
@@ -237,7 +281,7 @@ function sillLeafGeometry() {
   return geometry;
 }
 
-function addSillGreenery(group, add) {
+function addSillGreenery(group, add, stems) {
   const foliage = [];
   const trays = [
     [-2.49, .88, -3.258, .21], [-1.60, .73, -3.255, .20],
@@ -261,6 +305,7 @@ function addSillGreenery(group, add) {
       const curve = new THREE.QuadraticBezierCurve3(origin,
         origin.clone().addScaledVector(delta, .40).add(new THREE.Vector3(0, .087, 0)),
         origin.clone().add(delta));
+      stems.push(new THREE.TubeGeometry(curve, 8, .0035, 4, false));
       const size = .102 + rand() * .10;
       for (let k = 1; k <= 4; k++) {
         for (const side of [-1, 1]) {
@@ -273,7 +318,7 @@ function addSillGreenery(group, add) {
           });
         }
       }
-      foliage.push({ at: curve.getPoint(.84), direction: delta.clone(), size: size * .84, tint: frond % 5 });
+      foliage.push({ at: curve.getPoint(1), direction: delta.clone(), size: size * .84, tint: frond % 5 });
     }
   }
 
@@ -327,7 +372,7 @@ function addGreenery(group, add) {
       size, width: 0.94 + rand() * 0.3 });
     }
   }
-  addSillGreenery(group, add);
+  addSillGreenery(group, add, stems);
   const vines = new THREE.Mesh(mergeGeometries(stems),
     new THREE.MeshStandardMaterial({ color: 0x475236, roughness: 0.92 }));
   for (const stem of stems) stem.dispose();
@@ -404,15 +449,23 @@ function createNavigationLantern(bumpMap) {
   flame.add(body, ember, glow);
   group.add(flame);
 
+  const veil = glow.clone();
+  veil.material = glow.material.clone();
+  veil.scale.set(.54, .56, 1);
+  veil.position.z = .065;
+  flame.add(veil);
   let time = 0;
   return {
     group,
     update(delta) {
       time += delta;
+      veil.visible = state.quality === 'CINEMA';
+      const breath = Math.sin(time * .64);
+      veil.material.opacity = .19 + .014 * breath;
       const pulse = Math.sin(time * 2.3) * .52 + Math.sin(time * 5.7 + .8) * .30;
       flame.rotation.z = Math.sin(time * 3.7) * .13;
       flame.scale.y = 1 + pulse * .09;
-      glow.material.opacity = .46 + pulse * .08;
+      glow.material.opacity = .46 + (veil.visible ? .024 * breath : pulse * .08);
     },
   };
 }
@@ -530,6 +583,8 @@ export function createCabin(scene, applyGiftLighting) {
   const cabin = new THREE.Group();
   cabin.name = 'Sunny cabin';
   scene.add(cabin);
+  const dust = createCabinDust();
+  cabin.add(dust.mesh);
   const exterior = createShipExterior(scene, WINDOW, applyGiftLighting);
   const collisionBoxes = [];
 
@@ -546,8 +601,15 @@ export function createCabin(scene, applyGiftLighting) {
     color: 0xa18a77, map: bronze.map, bumpMap: bronze.bumpMap, bumpScale: 0.010, metalness: 0.36, roughness: 0.65,
   });
   const graphite = new THREE.MeshStandardMaterial({ color: 0x161518, metalness: 0.27, roughness: 0.79 });
+  const diffuser = makeCanvas(128, 1);
+  const gradient = diffuser.createLinearGradient(0, 0, 128, 0);
+  for (const [stop, color] of [[0, '#080808'], [.2, '#fff'], [.8, '#fff'], [1, '#080808']]) {
+    gradient.addColorStop(stop, color);
+  }
+  diffuser.fillStyle = gradient;
+  diffuser.fillRect(0, 0, 128, 1);
   const panelGlow = new THREE.MeshStandardMaterial({
-    color: 0x79613d, roughness: .82, emissive: 0xffe3bb, emissiveIntensity: .78,
+    color: 0x372513, roughness: .82, emissive: 0xffe3bb, emissiveMap: canvasMap(diffuser),
   });
   const lampShade = new THREE.MeshBasicMaterial({ color: 0xd6b795 });
   const windowGlow = new THREE.MeshBasicMaterial();
@@ -574,7 +636,7 @@ export function createCabin(scene, applyGiftLighting) {
   const floor = add(new THREE.PlaneGeometry(width, depth), compositeDeckMaterial(width, depth, scene.environment), 0, 0, 0);
   floor.name = 'Charcoal composite deck';
   floor.rotation.x = -Math.PI / 2;
-  const reflection = createDeckReflection(width, depth);
+  const reflection = createDeckReflection(width, depth, qualityProfiles[state.quality].reflection);
   cabin.add(reflection.mesh);
   box(graphite, 0, -0.06, 0, width, 0.10, depth);
   box(graphite, 0, height + 0.047, 0, width, 0.092, depth);
@@ -604,8 +666,14 @@ export function createCabin(scene, applyGiftLighting) {
   const leftWidths = [0.89, 0.77, 0.91, 0.93, 0.81, 0.92, 0.80, 0.97];
   let leftEdge = -depth / 2;
   leftWidths.forEach((w, i) => {
-    panel(i % 3 === 2 ? lightWood : leftWood, w - 0.012, 2.85, 0.152,
-      -3.902, 1.702, leftEdge + w / 2, Math.PI / 2, .012, true).name = 'Left caramel wall board';
+    const board = panel(i % 3 === 2 ? lightWood : leftWood, w - 0.012, 2.85, 0.152,
+      -3.902, 1.702, leftEdge + w / 2, Math.PI / 2, .012, true);
+    board.name = 'Left caramel wall board';
+    // Run the grain along the boards and vary the cut without extra textures.
+    const uv = board.geometry.attributes.uv;
+    for (let j = 0; j < uv.count; j++) {
+      uv.setXY(j, i % 2 ? uv.getY(j) : 1 - uv.getY(j), .08 + (i * .17) % .26 + .57 * uv.getX(j));
+    }
     leftEdge += w;
   });
   const rightWallLights = addRightEquipmentWall(add, box, panel, wood, seamMetal, scene.environment);
@@ -623,16 +691,36 @@ export function createCabin(scene, applyGiftLighting) {
       plate.name = 'Copper ceiling panel';
     }
   }
-  panel(frame, 0.346, 0.033, 0.346, -0.27, 3.303, -1.57, 0, 0.016);
-  panel(lampShade, 0.275, 0.011, 0.275, -0.27, 3.283, -1.57, 0, 0.005).name = 'Soft ceiling fixture';
-  panel(frame, 5.94, 0.025, 0.067, 0, 3.302, -2.80, 0, 0.005);
-  box(panelGlow, 0, 3.287, -2.80, 5.76, 0.006, 0.015).name = 'Front ceiling light slot';
+  panel(darkWood, .409, .033, .409, -.27, 3.311, -1.57, 0, .025).name = 'Recessed walnut ceiling trim';
+  const bezel = bronze.clone();
+  panel(bezel, .347, .026, .347, -.27, 3.287, -1.57, 0, .020).name = 'Brass ceiling bezel';
+  const ceilingDiffuser = new THREE.MeshStandardMaterial({
+    color: 0x9f7952, emissive: 0xffd89b, emissiveIntensity: .44, roughness: .78,
+  });
+  panel(ceilingDiffuser, .287, .011, .287, -.27, 3.272, -1.57, 0, .005).name = 'Soft ceiling fixture';
+  panel(frame, 5.94, .025, .081, 0, 3.302, -2.80, 0, .006);
+  panel(panelGlow, 5.76, .012, .032, 0, 3.285, -2.80, 0, .006).name = 'Front ceiling light slot';
 
+  const pool = makeCanvas(128);
+  const gradientPool = pool.createRadialGradient(64,64,6,64,64,64);
+  gradientPool.addColorStop(0,'#ffad59');
+  gradientPool.addColorStop(1,'rgba(255,132,46,0)');
+  pool.fillStyle = gradientPool;
+  pool.fillRect(0,0,128,128);
+  const wash = add(new THREE.PlaneGeometry(1.35,1.35), new THREE.MeshBasicMaterial({
+    map: canvasMap(pool,true), blending: THREE.AdditiveBlending, transparent:true, depthWrite:false, opacity:.12,
+  }), -.27,3.333,-1.57);
+  wash.rotation.x = Math.PI / 2;
   const windowY = WINDOW.y;
   const aperture = [WINDOW.width, WINDOW.height, WINDOW.radius];
   add(ring([width, height, 0.045], aperture, 0.16), wood, 0, windowY, -3.69);
-  add(ring([6.49, 2.99, 0.59], aperture, 0.30), frame, 0, windowY, -3.52, true);
-  add(ring([6.27, 2.80, 0.54], [6.15, 2.68, 0.50], 0.042), bronze, 0, windowY, -3.234);
+  const outer = [6.49, 2.99, 0.59];
+  const trim = windowTrim(frame, outer, aperture);
+  add(ring(outer, aperture, 0.30, true), trim, 0, windowY, -3.52, true);
+  const brass = new THREE.MeshStandardMaterial({
+    color: 0xb48957, roughness: .46, metalness: .73, bumpMap: bronze.bumpMap, bumpScale: .002,
+  });
+  add(ring([6.27, 2.80, 0.54], [6.15, 2.68, 0.50], 0.042), brass, 0, windowY, -3.234);
   add(ring([5.86, 2.46, 0.405], aperture, 0.013), windowGlow, 0, windowY, -3.216);
   for (const x of [-3.59, 3.59]) {
     panel(frame, 0.39, 3.27, 0.29, x, 1.65, -3.43, 0, 0.055);
@@ -641,9 +729,27 @@ export function createCabin(scene, applyGiftLighting) {
     panel(bronze, 0.105, 2.81, 0.049, x, 1.65, 3.326, Math.PI, 0.012);
   }
   const glass = new THREE.MeshBasicMaterial({
-    color: 0x83a7d1, transparent: true, opacity: 0.026, depthWrite: false, side: THREE.DoubleSide,
+    color: 0x578acc, transparent: true, opacity: .018, depthWrite: false, side: THREE.DoubleSide,
   });
-  add(new THREE.ShapeGeometry(roundedRect(new THREE.Shape(), ...aperture), 16),
+  const rimGlass = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { halfSize: { value: new THREE.Vector2(WINDOW.width/2, WINDOW.height/2) }, radius: { value: WINDOW.radius } },
+    vertexShader: `
+      varying vec2 p;
+      void main(){ p = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
+    fragmentShader: `
+      varying vec2 p;
+      uniform vec2 halfSize;
+      uniform float radius;
+      void main(){
+        vec2 q = abs(p) - halfSize + radius;
+        float edge = length(max(q,0.)) + min(max(q.x,q.y),0.) - radius;
+        if (edge < -.19) discard;
+        float streak = .5 + .5 * cos(6.*p.x + 3.3*p.y);
+        gl_FragColor = vec4(.94,.49,.21,(.03+.018*streak)*smoothstep(-.19,0.,edge));
+      }`,
+  });
+  const pane = add(new THREE.ShapeGeometry(roundedRect(new THREE.Shape(), ...aperture), 16),
     glass, 0, windowY, -3.45);
   panel(frame, 5.98, 0.124, 0.43, 0, 0.379, -3.28, 0, 0.033);
   const consoleBody = panel(frame, 1.09, 0.147, 0.26, 0, 0.500, -3.19);
@@ -688,25 +794,39 @@ export function createCabin(scene, applyGiftLighting) {
   key.position.set(-3.50, 1.50, -3.06);
   key.target.position.set(-2.54, .69, -1.40);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
   key.shadow.camera.near = .18;
   key.shadow.camera.far = 5.2;
-  key.shadow.normalBias = .012;
-  key.shadow.bias = -.00010;
   const rim = new THREE.SpotLight(presets.AMBER.accent, presets.AMBER.task, 3.5, .48, .88, 2);
   rim.name = 'Starboard desk spotlight';
   rim.position.set(1.86, 2.03, .94);
   rim.target.position.set(3.86, 1.28, .32);
+  const bedBounce = new THREE.SpotLight(0xffb36e, 6.3, 4.5, .79, .94, 2);
+  bedBounce.name = 'Warm bed and stocking fill';
+  bedBounce.position.set(-3.59, 1.73, .36);
+  bedBounce.target.position.set(-2.87, .86, -1.45);
+  const planetBounce = new THREE.SpotLight(0x91bfff, 17, 6.3, 1.18, .96, 2);
+  planetBounce.name = 'Cool light through the porthole';
+  planetBounce.position.set(-.65, 2.44, -3.92);
+  planetBounce.target.position.set(-.81, .96, -1.68);
+  const graze = new THREE.SpotLight(0xffbf7e, 12, 5, .43, .93, 2);
+  graze.position.set(.26, 1.27, -1.23);
+  graze.target.position.set(-2.8,.68,-1.67);
+  const leaves = new THREE.SpotLight(0xffdaac, 3.9, 4.6, .72, .97, 2);
+  leaves.position.set(-1.69,2.32,-.78);
+  leaves.target.position.set(-3.54,2.33,-2.3);
+  cabin.add(graze,graze.target,leaves,leaves.target);
   const mainLights = new THREE.Group();
   mainLights.add(fill, key, key.target);
   scene.add(mainLights);
-  cabin.add(rim, rim.target);
+  cabin.add(rim, rim.target, bedBounce, bedBounce.target, planetBounce, planetBounce.target);
 
   const channels = [
     [key.color, 'key', 1],
     [fill.color, 'fill', 1],
     [rim.color, 'accent', 1],
-    [windowGlow.color, 'trim', .77],
+    [windowGlow.color, 'trim', 1.12],
+    [trim.emissive, 'trim', .095],
+    [brass.emissive, 'trim', .024],
   ].map(([color, property, scale]) => ({
     color, property, scale, target: new THREE.Color(),
   }));
@@ -715,11 +835,39 @@ export function createCabin(scene, applyGiftLighting) {
 
   function retarget(preset) {
     const palette = presets[preset];
+    const cinema = state.quality === 'CINEMA';
     for (const { property, scale, target } of channels) {
       target.setHex(palette[property]).multiplyScalar(scale);
     }
-    targetPower = palette.power;
-    targetTask = palette.task;
+    targetPower = palette.power * (cinema ? .75 : .86);
+    targetTask = palette.task * (cinema ? 1.91 : 1);
+  }
+
+  function setQuality(quality) {
+    const profile = qualityProfiles[quality];
+    reflection.configure(profile.reflection);
+    const { size, normalBias, bias, radius } = profile.shadow;
+    if (key.shadow.mapSize.x !== size) {
+      key.shadow.map?.dispose();
+      key.shadow.map = null;
+      key.shadow.mapSize.set(size, size);
+    }
+    Object.assign(key.shadow, { normalBias, bias, radius, needsUpdate: true });
+    const cinema = quality === 'CINEMA';
+    bedBounce.visible = planetBounce.visible = graze.visible = leaves.visible = cinema;
+    wash.visible = cinema;
+    pane.material = cinema ? rimGlass : glass;
+    bezel.metalness = cinema ? .12 : bronze.metalness;
+    bezel.color.setHex(cinema ? 0x936234 : bronze.color.getHex());
+    bezel.envMapIntensity = cinema ? .04 : 1;
+    ceilingDiffuser.emissive.setHex(cinema ? 0xffab51 : 0xffd89b);
+    rim.angle = cinema ? .70 : .60;
+    fill.intensity = cinema ? .15 : .23;
+    scene.environmentIntensity = cinema ? .115 : .18;
+    panelGlow.emissive.setHex(cinema ? 0xffd89b : 0xffe3bb);
+    panelGlow.emissiveIntensity = cinema ? .29 : .25;
+    ceilingDiffuser.emissiveIntensity = cinema ? .86 : .38;
+    retarget(state.lightingPreset);
   }
 
   function setLightingPreset(preset) {
@@ -735,11 +883,12 @@ export function createCabin(scene, applyGiftLighting) {
     rim.intensity = THREE.MathUtils.lerp(rim.intensity, targetTask, blend);
   }
 
-  retarget(state.lightingPreset);
+  setQuality(state.quality);
   for (const { color, target } of channels) color.copy(target);
   key.intensity = targetPower;
   rim.intensity = targetTask;
   on('lightingPreset', retarget);
+  on('quality', setQuality);
   batchStaticMeshes(cabin, cabinSurfaceName, mesh => mesh.children.length === 0);
   freezeTransform(cabin);
   mainLights.traverse(freezeTransform);
@@ -770,6 +919,7 @@ export function createCabin(scene, applyGiftLighting) {
     interactableTargets: hollows.targets, setLightingPreset, update,
     syncView(delta, position, interiorVisible) {
       cabin.visible = interiorVisible;
+      dust.update(delta);
       mainLights.visible = state.mode === 'IN_CABIN' || !state.wireframe;
       exterior.update(delta, position);
     } };

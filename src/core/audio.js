@@ -316,6 +316,37 @@ export function createAudio() {
     playing.bus.disconnect();
   }
 
+  function prepareTrack() {
+    if (trackBuffer) return Promise.resolve(trackBuffer);
+    if (request) return request.promise;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const url = import.meta.env.BASE_URL + 'audio/' + TRACKS[selected].file;
+    const loading = { controller, promise: undefined };
+    async function decode() {
+      for (const cache of ['default', 'reload']) {
+        try {
+          const response = await fetch(url, { signal, cache });
+          if (!response.ok) throw new Error(`Audio request failed (${response.status})`);
+          const data = await response.arrayBuffer();
+          if (signal.aborted) return;
+          const buffer = await context.decodeAudioData(data);
+          if (signal.aborted) return;
+          trackBuffer = buffer;
+          return buffer;
+        } catch {
+          if (signal.aborted) return;
+        }
+      }
+    }
+    request = loading;
+    loading.promise = decode().finally(() => {
+      if (request === loading) request = undefined;
+    });
+    return loading.promise;
+  }
+
   async function play() {
     if (transport) return true;
     const epoch = ++transportEpoch;
@@ -323,28 +354,11 @@ export function createAudio() {
     if (!ready || epoch !== transportEpoch) return false;
     const track = TRACKS[selected];
     const isLocal = Boolean(localBuffer);
-    let buffer = localBuffer ?? trackBuffer;
-
+    const buffer = localBuffer ?? await prepareTrack();
+    if (epoch !== transportEpoch) return false;
     if (!buffer) {
-      const controller = new AbortController();
-      request = controller;
-      try {
-        const url = import.meta.env.BASE_URL + 'audio/' + track.file;
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error('Unable to load ' + track.file);
-        const data = await response.arrayBuffer();
-        if (epoch !== transportEpoch) return false;
-        buffer = await context.decodeAudioData(data);
-        if (epoch !== transportEpoch) return false;
-        trackBuffer = buffer;
-      } catch {
-        if (epoch === transportEpoch && !controller.signal.aborted) {
-          emit('audio:notice', '无法播放 ' + track.title);
-        }
-        return false;
-      } finally {
-        if (request === controller) request = undefined;
-      }
+      emit('audio:notice', '无法播放 ' + track.title);
+      return false;
     }
 
     const now = context.currentTime;
@@ -387,7 +401,7 @@ export function createAudio() {
 
   function pause() {
     transportEpoch++;
-    request?.abort();
+    request?.controller.abort();
     request = undefined;
     if (!transport) return;
     const playing = transport;
@@ -457,6 +471,9 @@ export function createAudio() {
   });
 
   on('audio:unlock', () => { void unlock(); });
+  on('navigation:board', () => {
+    if (context && !localBuffer) void prepareTrack();
+  });
   on('audio:sfx', kind => {
     if (state.audioMuted) return;
     if (context?.state === 'running') playSfx(kind);

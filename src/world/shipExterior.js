@@ -53,14 +53,16 @@ export function createShipExterior(scene, window, applyGiftLighting) {
   mirrored.updateWorldMatrix(true, false);
   const flightColliders = createFlightColliders(mirrored.matrixWorld);
 
-  // Keep the existing lighting direction in world space.
+  // Keep a stable directional light count while the cabin is in view. Adding
+  // lights at the window would compile a new shader for every cabin finish.
   const lights = new THREE.Group();
-  const sun = new THREE.DirectionalLight(0xe2ecff, 2.7);
-  const fill = new THREE.DirectionalLight(0xffd2a1, 1.49);
+  const sun = new THREE.DirectionalLight(0xe2ecff, 0);
+  const fill = new THREE.DirectionalLight(0xffd2a1, 0);
   sun.position.set(-8, 12, -13);
   fill.position.set(7, 5, 12);
   lights.add(sun, fill);
-  root.add(lights);
+  lights.traverse(freezeTransform);
+  scene.add(lights);
 
   // The nozzle lip is tilted down by about 11° in the asset.
   const nozzle = new THREE.Vector3(-.0008, .2555, -.455);
@@ -117,8 +119,9 @@ export function createShipExterior(scene, window, applyGiftLighting) {
       root.visible = exterior || nearWindow;
       solid.visible = !exterior || !state.wireframe;
       drawing.visible = exterior && state.wireframe;
-      // Directional lights affect the whole scene, including the cabin.
-      lights.visible = exterior && !state.wireframe;
+      const lit = exterior && !state.wireframe;
+      sun.intensity = lit ? 2.7 : 0;
+      fill.intensity = lit ? 1.49 : 0;
       propulsion.visible = exterior;
       if (!root.visible || !solid.visible) return;
       for (const [material] of exhaust) material.uniforms.time.value += delta;

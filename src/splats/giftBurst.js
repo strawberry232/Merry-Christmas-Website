@@ -304,13 +304,6 @@ export function createGiftBursts() {
   const heartFinish = new THREE.MeshStandardMaterial({ roughness: .47, metalness: .13, emissive: 0x4c171c, emissiveIntensity: .28 });
 
   return {
-    createContactShadow() {
-      const shadow = new THREE.Mesh(floorGeometry, new THREE.MeshBasicMaterial({
-        map: glow, color: 0x100906, transparent: true, depthWrite: false,
-      }));
-      shadow.rotation.x = -Math.PI / 2;
-      return shadow;
-    },
     createBall(seed) {
       const size = .56;
       const origin = new THREE.Vector3();

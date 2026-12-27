@@ -2,14 +2,15 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { giftConfigs } from '../config/gifts.js';
-import { emit, registerMovableProp, state } from '../core/state.js';
-import { createFloorContact } from '../world/floorContact.js';
+import { emit, on, registerMovableProp, state } from '../core/state.js';
+import { createFloorContact, updateFloorContact } from '../world/floorContact.js';
 import { deckReflectionLayer } from '../world/deckReflection.js';
 
 const wrappings = [
-  { background: '#6a2e46', broad: '#361e2e', accent: '#9b5970', thread: '#c29480', ribbon: 0xc18196 },
-  { background: '#493342', broad: '#291b28', accent: '#78525e', thread: '#b58d70', ribbon: 0xa96377 },
-  { background: '#30252f', dot: '#ac7c73', ribbon: 0xba9170 },
+  { background: '#8c2545', broad: '#491c34', accent: '#bf5161', thread: '#e2b67a', ribbon: 0xf2bf79 },
+  { background: '#1e5049', broad: '#102e31', accent: '#417165', thread: '#d6ad70', ribbon: 0xda955c },
+  { background: '#b3364b', stars: '#ffdc94', ribbon: 0xf6d9ab },
+  { background: '#e2c59c', stars: '#945b36', ribbon: 0xbd3455 },
 ];
 
 function paperMap(palette, relief = false) {
@@ -19,12 +20,19 @@ function paperMap(palette, relief = false) {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = relief ? '#969696' : palette.background;
   ctx.fillRect(0, 0, size, size);
-  if (!relief && palette.dot) {
-    ctx.fillStyle = palette.dot;
-    for (let y = 12; y < size; y += 35) {
-      for (let x = y % 2 ? -6 : 13; x < size; x += 38) {
+  if (!relief && palette.stars) {
+    ctx.fillStyle = palette.stars;
+    for (let y = 24; y < size; y += 48) {
+      for (let x = y % 96 === 24 ? 12 : 36; x < size; x += 48) {
         ctx.beginPath();
-        ctx.ellipse(x, y, 3.4, 3.8, 0, 0, Math.PI * 2);
+        for (let i = 0; i < 8; i++) {
+          const angle = i * Math.PI / 4;
+          const r = i % 2 ? 2.7 : 8;
+          ctx.lineTo(x + r * Math.cos(angle), y + r * Math.sin(angle));
+        }
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x + 24, y, 1.7, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -44,8 +52,18 @@ function paperMap(palette, relief = false) {
     const y = i * 91.419 % size;
     ctx.fillStyle = relief
       ? (i % 3 ? 'rgba(43,43,43,.13)' : 'rgba(239,239,239,.23)')
-      : (i % 3 ? 'rgba(22,15,12,.14)' : 'rgba(224,212,186,.19)');
+      : (i % 3 ? 'rgba(22,15,12,.08)' : 'rgba(224,212,186,.09)');
     ctx.fillRect(x, y, i % 7 ? 1 : 2.5, 1);
+  }
+  if (!relief) {
+    const shade = ctx.createLinearGradient(0, 0, 0, size);
+    shade.addColorStop(0, 'rgba(23,8,11,.64)');
+    shade.addColorStop(.08, 'rgba(23,8,11,.12)');
+    shade.addColorStop(.24, 'rgba(23,8,11,0)');
+    shade.addColorStop(.78, 'rgba(23,8,11,0)');
+    shade.addColorStop(1, 'rgba(23,8,11,.35)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, size, size);
   }
   const map = new THREE.CanvasTexture(canvas);
   if (!relief) map.colorSpace = THREE.SRGBColorSpace;
@@ -53,35 +71,40 @@ function paperMap(palette, relief = false) {
   return map;
 }
 
-function bowLoop(sign) {
-  const curve = new THREE.CatmullRomCurve3([
-    [0, .355, 0], [sign * .069, .434, -.029], [sign * .162, .441, -.013],
-    [sign * .168, .402, .022], [sign * .089, .361, .028], [0, .355, .004],
-  ].map(point => new THREE.Vector3(...point)));
+function satinMap(color) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = new THREE.Color(color).getStyle();
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 2) {
+    ctx.fillStyle = 'rgba(36,12,7,.10)';
+    ctx.fillRect(0, y, 128, 1);
+  }
+  for (const y of [0, 117]) {
+    ctx.fillStyle = 'rgba(58,17,15,.36)';
+    ctx.fillRect(0, y, 128, 11);
+    ctx.fillStyle = '#ffe0a0';
+    ctx.fillRect(0, y + 3, 128, 5);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  return map;
+}
+
+// The second UV coordinate always runs across the ribbon, including the
+// turns over the lid, so the woven border follows the full length of the silk.
+function ribbonStrip(segments, sample) {
   const positions = [];
   const uv = [];
   const indices = [];
-  const point = new THREE.Vector3();
-  const tangent = new THREE.Vector3();
-  const across = new THREE.Vector3();
-  const normal = new THREE.Vector3();
-  const segments = 28;
-  const lanes = 4;
+  const lanes = 8;
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
-    curve.getPoint(t, point);
-    curve.getTangent(t, tangent);
-    const halfWidth = .014 + Math.sin(Math.PI * t) * .016;
-    across.set(0, 0, 1).applyAxisAngle(tangent, sign * .64 * Math.sin(t * Math.PI * 2));
-    normal.crossVectors(tangent, across).normalize();
     for (let j = 0; j <= lanes; j++) {
       const u = j / lanes * 2 - 1;
-      const hollow = .008 * (1 - u * u) * Math.sin(Math.PI * t);
-      positions.push(
-        point.x + across.x * u * halfWidth + normal.x * hollow,
-        point.y + across.y * u * halfWidth + normal.y * hollow,
-        point.z + across.z * u * halfWidth + normal.z * hollow,
-      );
+      positions.push(...sample(t, u, i));
       uv.push(t, j / lanes);
       if (i && j) {
         const corner = i * (lanes + 1) + j;
@@ -96,6 +119,38 @@ function bowLoop(sign) {
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   return geometry;
+}
+
+function bowLoop(sign) {
+  const curve = new THREE.CatmullRomCurve3([
+    [0, .355, 0], [sign * .069, .434, -.029], [sign * .162, .441, -.013],
+    [sign * .168, .402, .022], [sign * .089, .361, .028], [0, .355, .004],
+  ].map(point => new THREE.Vector3(...point)));
+  const across = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  return ribbonStrip(36, (t, u) => {
+    const tangent = curve.getTangent(t);
+    const loft = Math.sin(Math.PI * t);
+    across.set(0, 0, 1).applyAxisAngle(tangent, sign * .64 * Math.sin(t * Math.PI * 2));
+    normal.crossVectors(tangent, across).normalize();
+    return curve.getPoint(t).addScaledVector(across, u * (.014 + loft * .016))
+      .addScaledVector(normal, .008 * (1 - u * u) * loft).toArray();
+  });
+}
+
+function wrappingBand(width, halfDepth, lift) {
+  const d = halfDepth;
+  const half = [
+    [d - .022, .333 + lift], [d - .009, .332 + lift], [d - .003, .329 + lift],
+    [d, .322], [d, .312], [d, .264], [d - .002, .256], [d - .009, .247],
+    [d - .013, .236], [d - .013, .22], [d - .013, .012], [d - .017, .003],
+  ];
+  const path = [...half.map(([z, y]) => [-z, y]).reverse(), ...half];
+  return ribbonStrip(path.length - 1, (t, u, i) => {
+    const [z, y] = path[i];
+    const bulge = .002 * (1 - u * u);
+    return [width * u / 2, y + (y > .32 ? bulge : 0), z + (y < .33 ? Math.sign(z) * bulge : 0)];
+  });
 }
 
 function createGift(anchor, size, yaw, materials, config, effects) {
@@ -121,22 +176,22 @@ function createGift(anchor, size, yaw, materials, config, effects) {
     } else pieces.push(geometry);
   }
 
-  piece(body, new RoundedBoxGeometry(0.43, .073, .38, 3, .026), 0, 0.0365, 0);
-  for (const sign of [-1, 1]) {
-    piece(body, new RoundedBoxGeometry(.43, .238, .044, 2, .02), 0, .178, sign * .168);
-    piece(body, new RoundedBoxGeometry(.044, .238, .308, 2, .02), sign * .193, .178, 0);
+  piece(body, new RoundedBoxGeometry(.43, .258, .38, 3, .009), 0, .129, 0);
+  const lid = new RoundedBoxGeometry(.455, .079, .404, 3, .010);
+  const { normal, uv } = lid.attributes;
+  for (let i = 0; i < uv.count; i++) {
+    if (Math.abs(normal.getY(i)) < .7) uv.setY(i, .34 + uv.getY(i) * .31);
   }
-  piece(body, new RoundedBoxGeometry(.455, .079, .404, 3, .028), 0, 0.291, 0);
-  for (const [width, depth] of [[0.067, 0.408], [0.459, 0.056]]) {
-    piece(satin, new RoundedBoxGeometry(width, 0.010, depth, 1, 0.004), 0, 0.333, 0);
-  }
+  piece(body, lid, 0, .291, 0);
+  piece(satin, wrappingBand(.067, .205, .004), 0, 0, 0);
+  piece(satin, wrappingBand(.057, .2305, 0), 0, 0, 0, Math.PI / 2);
   for (const sign of [-1, 1]) {
-    piece(satin, new THREE.BoxGeometry(0.066, 0.294, 0.007), 0, 0.147, sign * 0.193);
-    piece(satin, new THREE.BoxGeometry(0.007, 0.294, 0.057), sign * 0.218, 0.147, 0);
-    piece(satin, new THREE.BoxGeometry(0.067, 0.070, 0.007), 0, 0.294, sign * 0.204);
-    piece(satin, new THREE.BoxGeometry(0.007, 0.070, 0.057), sign * 0.229, 0.294, 0);
     piece(satin, bowLoop(sign), 0, 0, 0);
-    piece(satin, new RoundedBoxGeometry(0.035, 0.007, 0.115, 1, 0.003), sign * 0.047, 0.343, 0.061, sign * 0.51);
+    const tail = ribbonStrip(12, (t, u) => [
+      u * (.016 + .011 * t), .352 - t * .016 + .005 * Math.sin(t * 8) + u * u * .003,
+      t * (.128 + .027 * Math.abs(u)),
+    ]);
+    piece(satin, tail, sign * .008, 0, 0, sign * .62);
   }
   piece(satin, new RoundedBoxGeometry(.055, .036, .042, 3, .012), 0, 0.355, 0.008);
   const targets = [];
@@ -160,7 +215,8 @@ function createGift(anchor, size, yaw, materials, config, effects) {
   const orientation = new THREE.Quaternion();
   const collider = new THREE.Box3().setFromObject(gift);
   const restingCollider = collider.clone();
-  const contact = createFloorContact('Closed gift contact ' + config.id, .76 * size, .69 * size, .67);
+  const contact = createFloorContact('Closed gift contact ' + config.id, .82 * size, .74 * size, .92, 'box');
+  contact.position.y = .011;
   contact.position.x = anchor.x;
   contact.position.z = anchor.z;
   contact.rotation.z = yaw;
@@ -204,15 +260,12 @@ function createGift(anchor, size, yaw, materials, config, effects) {
     },
     update() {
       gift.visible = !reveal.active;
-      contact.visible = gift.visible && gift.position.y < .60;
-      if (contact.visible) {
-        contact.position.x = gift.position.x;
-        contact.position.z = gift.position.z;
-        contact.rotation.z = gift.rotation.y;
-        contact.material.opacity = .67 * (1 - THREE.MathUtils.smoothstep(gift.position.y, .035, .60));
-      }
       if (!gift.visible || state.zeroGravity || crate.gravityManaged) collider.makeEmpty();
       else collider.copy(restingCollider);
+    },
+    syncContact() {
+      updateFloorContact(contact, gift.position, gift.position.y, gift.visible ? (state.quality === 'CINEMA' ? 1.08 : 1) : 0);
+      contact.rotation.z = gift.rotation.y;
     },
   };
 }
@@ -231,14 +284,25 @@ export function createToys({ walker, bounds, obstacles, effects }) {
   const materials = wrappings.map(palette => ({
     paperTint: palette.background,
     ribbonTint: palette.ribbon,
-    paper: new THREE.MeshStandardMaterial({ map: paperMap(palette), bumpMap: relief, bumpScale: 0.009, roughness: 0.80 }),
-    ribbon: new THREE.MeshPhysicalMaterial({ color: palette.ribbon, roughness: .29, metalness: .13,
-      sheen: .51, sheenColor: palette.ribbon, sheenRoughness: .32, side: THREE.DoubleSide }),
+    paper: new THREE.MeshStandardMaterial({ map: paperMap(palette), bumpMap: relief, bumpScale: .004, roughness: .74 }),
+    ribbon: new THREE.MeshPhysicalMaterial({ map: satinMap(palette.ribbon), roughness: .39, metalness: .24,
+      sheen: .64, sheenColor: palette.ribbon, sheenRoughness: .42, side: THREE.DoubleSide }),
   }));
+  function setWrapping(quality) {
+    const film = quality === 'CINEMA';
+    for (const { paper, ribbon } of materials) {
+      paper.roughness = film ? .55 : .74;
+      paper.envMapIntensity = film ? .55 : 1;
+      ribbon.metalness = film ? .40 : .24;
+      ribbon.roughness = film ? .25 : .39;
+    }
+  }
+  on('quality', setWrapping);
+  setWrapping(state.quality);
   const gifts = [
     ['gift-2', -.88, -2.35, 1.50, -.24, 2],
     ['gift-3', .32, -.98, 1.72, .14, 0], ['gift-4', 1.48, -1.61, 1.66, -.19, 1],
-    ['gift-5', 1.17, -.53, 1.39, .24, 0],
+    ['gift-5', 1.17, -.53, 1.39, .24, 3],
   ].map(([id, x, z, size, yaw, pattern]) => createGift(
     new THREE.Vector3(x, 0, z), size, yaw, materials[pattern], giftConfigs[id], effects,
   ));
@@ -255,7 +319,9 @@ export function createToys({ walker, bounds, obstacles, effects }) {
     ball.scale.setScalar(radius);
     ball.receiveShadow = true;
     ball.layers.enable(deckReflectionLayer);
-    group.add(ball);
+    const contact = createFloorContact(`${ball.name} contact shadow`, radius * 4.3, radius * 3.9, .87);
+    contact.position.y = .012;
+    group.add(ball, contact);
     const body = registerMovableProp(ball, { kind: 'ball', radius });
     let elapsed = Infinity;
     const burstPoint = new THREE.Vector3();
@@ -275,6 +341,10 @@ export function createToys({ walker, bounds, obstacles, effects }) {
     };
     return {
       body,
+      syncContact() {
+        updateFloorContact(contact, ball.position, ball.position.y - ball.scale.x,
+          ball.visible ? ball.scale.x / radius : 0);
+      },
       update(delta) {
         if (elapsed >= 6.5) return;
         elapsed += delta;
@@ -334,6 +404,10 @@ export function createToys({ walker, bounds, obstacles, effects }) {
     },
     resetGifts() {
       for (const gift of gifts) gift.reset();
+    },
+    syncFloorContacts() {
+      for (const gift of gifts) gift.syncContact();
+      for (const ball of bodies) ball.syncContact();
     },
     update(delta, elapsed) {
       for (const gift of gifts) gift.update();

@@ -9,6 +9,8 @@ const SUN = new THREE.Vector3(
   Math.sin(sunAzimuth) * Math.cos(sunElevation), Math.sin(sunElevation),
   Math.cos(sunAzimuth) * Math.cos(sunElevation),
 );
+const FLOW_SUN = SUN.clone();
+const CINEMA_SUN = new THREE.Vector3(-.84, .43, .33).normalize();
 const ATMOSPHERE_SCALE = 1.19;
 const CONTINENTS = [
   [[-168,66],[-150,72],[-122,72],[-97,76],[-72,79],[-60,61],[-79,52],[-57,47],
@@ -162,12 +164,13 @@ const planetVertex = /* glsl */ `
   }
 `;
 
-function planetMaterial(map, transparent = false, exposure = 1) {
+function planetMaterial(map, transparent = false, exposure = 1, earth = false) {
   return new THREE.ShaderMaterial({
     transparent,
     depthWrite: !transparent,
     uniforms: {
       map: { value: map }, sun: { value: SUN },
+      cinema: { value: 0 }, earth: { value: earth },
       roughness: { value: 0.85 }, metalness: { value: 0.04 }, exposure: { value: exposure },
       normalMap: { value: null }, specularMap: { value: null }, bumpMap: { value: null },
       useNormal: { value: false }, useSpecular: { value: false }, useBump: { value: false },
@@ -184,6 +187,8 @@ function planetMaterial(map, transparent = false, exposure = 1) {
       uniform float roughness;
       uniform float metalness;
       uniform float exposure;
+      uniform float cinema;
+      uniform bool earth;
       uniform vec3 sun;
       varying vec3 vNormal;
       varying vec3 vEye;
@@ -222,9 +227,10 @@ function planetMaterial(map, transparent = false, exposure = 1) {
         if (useBump) n = craterNormal(n, -vEye, vPlanetUv);
 
         vec3 sunlight = normalize(mat3(viewMatrix) * sun);
-        float daylight = smoothstep(-0.095, 0.105, dot(base, sunlight));
+        float phase = dot(base, sunlight);
+        float daylight = mix(smoothstep(-.095, .105, phase), smoothstep(-.16, .16, phase), cinema);
         float diffuse = max(dot(n, sunlight), 0.0);
-        vec3 lit = albedo.rgb * (0.044 + daylight * (0.37 + 1.17 * diffuse));
+        vec3 lit = albedo.rgb * (mix(.044, .025, cinema) + daylight * (mix(.37, .26, cinema) + 1.17 * diffuse));
         if (useSpecular) {
           vec3 halfVector = normalize(sunlight + normalize(vEye));
           float ocean = texture2D(specularMap, vPlanetUv).r;
@@ -232,6 +238,10 @@ function planetMaterial(map, transparent = false, exposure = 1) {
           float reflectance = mix(0.04, 0.12, metalness);
           float glint = 0.065 * reflectance * ocean * pow(max(dot(n, halfVector), 0.0), shininess) * daylight;
           lit += vec3(0.77, 0.91, 1.0) * glint;
+        }
+        if (earth) {
+          float fresnel = pow(1.0 - clamp(dot(base, normalize(vEye)), 0.0, 1.0), 3.8);
+          lit += cinema * fresnel * vec3(.075,.24,.54) * mix(.018,1.04,smoothstep(-.18,.54,phase));
         }
         gl_FragColor = vec4(lit * exposure, albedo.a);
         #include <tonemapping_fragment>
@@ -287,12 +297,13 @@ function atmosphere(radius) {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     uniforms: { sun: { value: SUN }, radius: { value: radius },
-      shellScale: { value: ATMOSPHERE_SCALE } },
+        shellScale: { value: ATMOSPHERE_SCALE }, cinema: { value: 0 } },
     vertexShader: planetVertex,
     fragmentShader: /* glsl */ `
       uniform vec3 sun;
       uniform float radius;
       uniform float shellScale;
+      uniform float cinema;
       varying vec3 vEye;
       varying vec3 vCenter;
 
@@ -308,7 +319,8 @@ function atmosphere(radius) {
         float edge = 1.0 - smoothstep(shellScale - 0.065, shellScale, impact);
         vec3 sunward = normalize(mat3(viewMatrix) * sun);
         float day = smoothstep(-0.25, 0.8, dot(limb, sunward) / max(distanceToCenter, 0.0001));
-        float haze = inside * outsideFade * edge * mix(.043, .34, day);
+        float haze = inside * outsideFade * edge * mix(mix(.043,.003,cinema), .34, day);
+        haze *= 1.0 + cinema * .16 * smoothstep(.92, 1.015, impact);
         gl_FragColor = vec4(vec3(0.065, 0.42, 1.45), haze);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -317,9 +329,10 @@ function atmosphere(radius) {
   });
 }
 
-function starLayer(radius, count, size, seed) {
+function starLayer(radius, count, size, seed, time) {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
+  const variations = new Float32Array(count * 2);
   const blue = new THREE.Color(0xb1d9ff);
   const gold = new THREE.Color(0xffe4ba);
   const tint = new THREE.Color();
@@ -332,13 +345,64 @@ function starLayer(radius, count, size, seed) {
     tint.copy(blue).lerp(gold, hash(i, 10, seed))
       .multiplyScalar(0.20 + hash(i, 11, seed) * 0.85);
     tint.toArray(colors, i * 3);
+    variations.set([hash(i, 12, seed), hash(i, 13, seed) * Math.PI * 2], i * 2);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  return new THREE.Points(geometry, new THREE.PointsMaterial({
+  geometry.setAttribute('starVariation', new THREE.BufferAttribute(variations, 2));
+  const flow = new THREE.PointsMaterial({
     size, sizeAttenuation: false, vertexColors: true,
-  }));
+  });
+  const cinema = flow.clone();
+  cinema.transparent = true;
+  cinema.depthWrite = false;
+  cinema.onBeforeCompile = shader => {
+    shader.uniforms.starTime = time;
+    shader.vertexShader = `attribute vec2 starVariation; uniform float starTime;
+      varying float starGlow;\n` + shader.vertexShader.replace('gl_PointSize = size;', `
+        gl_PointSize = max(1.0, size * (.82 + .64 * starVariation.x));
+        starGlow = .92 + .08 * sin(starTime * (.19 + .24 * starVariation.x) + starVariation.y);
+      `);
+    shader.fragmentShader = 'varying float starGlow;\n' + shader.fragmentShader.replace('#include <alphatest_fragment>', `
+      float radius = length(gl_PointCoord * 2.0 - 1.0);
+      diffuseColor.a *= (1.0 - smoothstep(.42, 1.0, radius)) * starGlow;
+      #include <alphatest_fragment>
+    `);
+  };
+  return { points: new THREE.Points(geometry, flow), flow, cinema };
+}
+
+function createNebula() {
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec3 direction;
+      void main() {
+        direction = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec3 direction;
+      void main() {
+        vec3 ray = normalize(direction);
+        float flow = .65 + .19 * sin(9.0 * ray.x + 7.0 * ray.z) + .13 * cos(17.0 * ray.y - 6.0 * ray.x);
+        float band = ray.y + .27 * ray.x - .08 * sin(4.0 * ray.z);
+        float belt = exp(-19.0 * band * band) * flow;
+        float copper = smoothstep(.39, .98, dot(ray, vec3(-.63,.10,-.77)));
+        float indigo = smoothstep(.18, .98, dot(ray, vec3(.79,-.08,-.61)));
+        vec3 haze = belt * (copper * vec3(.025,.010,.006) + indigo * vec3(.007,.009,.027));
+        gl_FragColor = vec4(haze, .18 * smoothstep(.91, .996, dot(ray, normalize(vec3(.15,.02,-1.)))));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const nebula = new THREE.Mesh(new THREE.SphereGeometry(480, 24, 16), material);
+  nebula.name = 'Copper and indigo nebula';
+  nebula.renderOrder = -1;
+  return nebula;
 }
 
 function engineeringGlobe(radius, rings, meridians, material, name) {
@@ -377,21 +441,22 @@ export function createSpace(scene) {
   space.name = 'Deep space';
   scene.background = new THREE.Color(0x020409);
   scene.add(space);
+  const starTime = { value: 0 };
   const stars = [
-    starLayer(420, 11000, 1, 31),
-    starLayer(300, 2700, 1.7, 183),
-    starLayer(205, 410, 2.2, 971),
+    starLayer(420, 11000, 1, 31, starTime),
+    starLayer(300, 2700, 1.7, 183, starTime),
+    starLayer(205, 410, 2.2, 971, starTime),
   ];
-  space.add(...stars);
+  const nebula = createNebula();
+  space.add(nebula, ...stars.map(star => star.points));
 
   const maps = planetMaps();
   const sphere = new THREE.SphereGeometry(1, 96, 64);
-  const lighterSphere = new THREE.SphereGeometry(1, 56, 36);
   const earthSystem = new THREE.Group();
   earthSystem.position.set(5.7, 2.9, -36.7);
   space.add(earthSystem);
   const radius = 3.30;
-  const earth = new THREE.Mesh(sphere, planetMaterial(maps.terrain, false, .82));
+  const earth = new THREE.Mesh(sphere, planetMaterial(maps.terrain, false, .82, true));
   earth.name = 'Earth';
   earth.layers.enable(deckReflectionLayer);
   earth.scale.setScalar(radius);
@@ -407,7 +472,7 @@ export function createSpace(scene) {
   const orbit = new THREE.Group();
   orbit.rotation.z = -0.18;
   const pivot = new THREE.Group();
-  pivot.rotation.y = -2.83;
+  pivot.rotation.y = state.quality === 'CINEMA' ? -3.94 : -2.83;
   const moon = new THREE.Mesh(sphere, planetMaterial(moonMap()));
   moon.name = 'Moon';
   const moonRadius = 0.81;
@@ -426,31 +491,43 @@ export function createSpace(scene) {
   earthSystem.add(wireEarth);
   pivot.add(wireMoon);
 
+  const flightBodies = [{ object: earth, radius }, { object: moon, radius: moonRadius }];
   function syncView() {
     const schematic = state.wireframe;
+    const cinema = state.quality === 'CINEMA';
     earth.visible = clouds.visible = air.visible = moon.visible = !schematic;
     wireEarth.visible = wireMoon.visible = schematic;
-    scene.background.setHex(schematic ? 0x010102 : 0x020409);
-    for (const field of stars) field.material.color.setRGB(...(schematic ? [.33, .30, .28] : [1, 1, 1]));
+    const factor = cinema ? 1.42 : 1;
+    earthSystem.position.y = cinema ? 2.29 : 2.9;
+    earth.scale.setScalar(radius * factor);
+    clouds.scale.setScalar(radius * factor * 1.008);
+    air.scale.setScalar(radius * factor * ATMOSPHERE_SCALE);
+    air.material.uniforms.radius.value = flightBodies[0].radius = radius * factor;
+    wireEarth.scale.setScalar(factor);
+    // Incline the orbital plane to keep the moon off the disk from the cabin.
+    orbit.rotation.x = cinema ? 1.02 : 0;
+    scene.background.setHex(schematic ? 0x010102 : cinema ? 0x000001 : 0x020409);
+    SUN.copy(cinema ? CINEMA_SUN : FLOW_SUN);
+    nebula.visible = cinema && !schematic;
+    for (const body of [earth, clouds, air, moon]) body.material.uniforms.cinema.value = Number(cinema);
+    for (const { points, flow, cinema: film } of stars) {
+      points.material = cinema && !schematic ? film : flow;
+      if (schematic) points.material.color.setRGB(.33, .30, .28);
+      else points.material.color.setRGB(1, 1, 1);
+    }
   }
 
   on('wireframe', syncView);
+  on('quality', syncView);
   syncView();
 
-  function setPlanetDetail(quality) {
-    const geometry = quality === 'HIGH' ? sphere : lighterSphere;
-    for (const body of [earth, clouds, air, moon]) body.geometry = geometry;
-  }
-  on('quality', setPlanetDetail);
-  setPlanetDetail(state.quality);
-
   function update(delta) {
+    if (state.quality === 'CINEMA') starTime.value += delta;
     earth.rotation.y += delta * 0.035;
     wireEarth.rotation.copy(earth.rotation);
     clouds.rotation.y += delta * 0.047;
     pivot.rotation.y += delta * 0.075;
   }
 
-  return { group: space, flightBodies: [{ object: earth, radius },
-    { object: moon, radius: moonRadius }], update };
+  return { group: space, flightBodies, update };
 }

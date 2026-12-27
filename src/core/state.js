@@ -59,7 +59,7 @@ export function unregisterMovableProp(object) {
 const allowed = {
   mode: new Set(['IN_CABIN', 'IN_SPACE']),
   lightingPreset: new Set(['AMBER', 'PARTY', 'DEEP_BLUE']),
-  quality: new Set(['HIGH', 'LOW']),
+  quality: new Set(['CINEMA', 'FLOW']),
 };
 
 const values = {
@@ -68,7 +68,7 @@ const values = {
   zeroGravity: false,
   wireframe: false,
   lightingPreset: 'AMBER',
-  quality: 'HIGH',
+  quality: 'CINEMA',
   deckReflection: true,
   hudHidden: false,
   audioMuted: false,

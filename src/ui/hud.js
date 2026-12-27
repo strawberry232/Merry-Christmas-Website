@@ -59,9 +59,10 @@ const styles = `
     inset: 0;
     display: grid;
     align-items: center;
-    padding: clamp(22px, 7vw, 116px);
-    background: linear-gradient(90deg, rgba(9, 11, 18, 0.87), rgba(11, 14, 24, 0.18));
-    backdrop-filter: blur(7px);
+    padding: clamp(24px, 6vh, 70px) 7vw;
+    background:
+      linear-gradient(90deg, #080911fa, #0c0c17ed 23%, #100f1bc9 35%, transparent 58%),
+      linear-gradient(0deg, #07060d9c, transparent 29%, transparent 78%, #05061152);
     opacity: 1;
     transition: opacity 360ms ease;
     pointer-events: auto;
@@ -69,55 +70,82 @@ const styles = `
   }
   .artemis-welcome.is-leaving { opacity: 0; pointer-events: none; }
   .artemis-card {
-    width: min(100%, 560px);
-    padding: clamp(26px, 4vw, 55px);
-    border: 1px solid var(--line);
-    border-radius: 24px;
-    background: linear-gradient(145deg, rgba(26, 24, 32, 0.92), rgba(11, 17, 28, 0.75));
-    box-shadow: 0 25px 90px rgba(2, 5, 11, 0.44);
+    width: fit-content;
+    max-width: 100%;
+    color: #fff4de;
+    text-shadow: 0 3px 20px #06050bd9;
   }
   .artemis-card h1 {
-    margin: 0;
-    font-size: clamp(29px, 5.1vw, 60px);
-    line-height: 1.17;
-    font-weight: 680;
-    letter-spacing: 0.02em;
+    margin: .26em 0 .62em;
+    font: 600 clamp(44px, 6.15vw, 108px)/1.24 "Noto Serif SC", "Songti SC", STZhongsong, SimSun, serif;
+    letter-spacing: .035em;
   }
   .artemis-card h1 span {
-    display: block;
-    color: var(--rose);
-    font-size: 0.6em;
-    font-weight: 540;
-    margin-top: 0.3em;
+    display: flex;
+    align-items: center;
+    gap: .7em;
+    color: #efbcb8;
+    margin-top: .56em;
+    font-size: .40em;
+    letter-spacing: .22em;
+    font-weight: 500;
+  }
+  .artemis-card h1 span::after {
+    content: "";
+    width: 2.6em;
+    height: 1px;
+    background: linear-gradient(90deg, #e3ae8a, transparent);
   }
   .artemis-subtitle {
-    margin: 16px 0 0;
-    color: #d7a6b1;
-    font: 500 11px/1.4 Georgia, serif;
-    letter-spacing: .18em;
+    display: flex;
+    align-items: center;
+    gap: 1.1em;
+    margin: 0;
+    color: #edc589;
+    font: 500 clamp(10px, .85vw, 14px)/1.4 Georgia, serif;
+    letter-spacing: .19em;
   }
+  .artemis-subtitle svg { width: 3.4em; height: 3.4em; }
   .artemis-card dl {
     display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 8px 22px;
-    color: var(--muted);
-    margin: 28px 0;
-    padding-top: 20px;
-    border-top: 1px solid var(--line);
+    grid-template-columns: max-content 1fr;
+    gap: 7px 22px;
+    color: #dfd5cf;
+    margin: 22px 0 0;
+    padding: 16px 18px;
+    border-left: 1px solid #c89968;
+    background: linear-gradient(90deg, #0a0a13e6, #0a0a1399);
     font-size: 13px;
   }
-  .artemis-card dt { color: var(--ink); }
+  .artemis-card dt { color: #f1ce9e; }
   .artemis-card dd { margin: 0; }
-  #artemis-interface .artemis-board {
-    border: 0;
-    border-radius: 10px;
-    padding: 11px 31px;
-    background: var(--amber);
-    color: #24140f;
-    font-weight: 700;
-    letter-spacing: 0.11em;
+  .artemis-boarding { display: flex; align-items: center; gap: clamp(14px, 2.4vw, 38px); }
+  .artemis-boarding button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    height: 48px;
+    background: none;
+    border: none;
+    padding: 0;
+    letter-spacing: .1em;
   }
-  #artemis-interface .artemis-board:hover { background: #ffddb9; }
+  #artemis-interface .artemis-board {
+    min-width: clamp(126px, 11vw, 170px);
+    border: 1px solid #ffe2b2;
+    border-radius: 5px;
+    background: linear-gradient(115deg, #ffe9bf, #e9ba7f);
+    color: #301d18;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: .24em;
+    box-shadow: 0 6px 28px #d8822b23;
+  }
+  #artemis-interface .artemis-board:hover { background: #ffe6ba; }
+  #artemis-interface .artemis-boarding :focus-visible { outline: 1px solid #ffdfa2; outline-offset: 4px; }
+  #artemis-interface .artemis-guide-toggle { color: #eee3d6; text-shadow: 0 1px 8px #000; }
+  #artemis-interface .artemis-guide-toggle:is(:hover, [aria-expanded=true]) { color: var(--amber); }
   .artemis-panel {
     --gutter: clamp(11px, 2vw, 26px);
     position: absolute;
@@ -145,12 +173,12 @@ const styles = `
     opacity: 1;
     transition: opacity 420ms ease;
   }
-  .artemis-top[data-dimmed="true"] { opacity: 0.25; }
+  .artemis-top[data-dimmed="true"] { opacity: .88; }
   .artemis-watermark {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    color: rgba(250, 247, 244, 0.65);
+    color: rgba(250, 247, 244, .94);
     font: 350 12px/1.3 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
     letter-spacing: 0.035em;
     text-shadow: 0 1px 5px rgba(0, 0, 0, 0.36);
@@ -196,9 +224,9 @@ const styles = `
     padding: 0;
     border: 1px solid var(--line);
     border-radius: 50%;
-    background: rgba(12, 14, 20, 0.28);
+    background: rgba(12, 14, 20, .52);
     backdrop-filter: blur(8px);
-    color: rgba(246, 246, 250, 0.72);
+    color: rgba(246, 246, 250, .96);
     transition: color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
   }
   #artemis-interface .artemis-icon:hover,
@@ -462,12 +490,16 @@ const styles = `
     font-size: 12px;
     overflow-wrap: anywhere;
   }
-  @media (max-width: 480px) {
+  @media (max-aspect-ratio: 1/1), (max-width: 700px) {
     .artemis-welcome {
       align-items: end;
-      background: linear-gradient(0deg, rgba(9, 11, 18, 0.82), rgba(11, 14, 24, 0.16));
+      background: linear-gradient(0deg, #070711fa, #090919d6 26%, transparent 66%);
     }
-    .artemis-card dl { gap: 6px 13px; margin-block: 20px; padding-top: 14px; }
+    .artemis-welcome:has([aria-expanded=true]) { background: #070711db; }
+    .artemis-card h1 { font-size: clamp(34px, 12vw, 70px); }
+    .artemis-card dl { gap: 5px 12px; padding: 10px; font-size: 12px; }
+    .artemis-boarding button { gap: 7px; }
+    .artemis-subtitle { font-size: clamp(8px, 2.5vw, 12px); }
   }
   @media (prefers-reduced-motion: reduce) {
     .artemis-welcome, .artemis-top, .artemis-icon, .artemis-tooltip, .artemis-gravity-edge,
@@ -488,19 +520,42 @@ export function createHud({ captureScreenshot }) {
   root.innerHTML = `
     <section class="artemis-welcome" role="dialog" aria-modal="true" aria-labelledby="artemis-title">
       <div class="artemis-card">
-        <h1 id="artemis-title">万里阳光号 <span>· 幽灵公主圣诞舱</span></h1>
-        <p class="artemis-subtitle">GRAND LINE · HORO HORO XMAS</p>
-        <dl aria-label="操作图例">
+        <p class="artemis-subtitle">
+          <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" aria-hidden="true">
+            <circle cx="24" cy="24" r="17"/>
+            <circle cx="24" cy="24" r="20" stroke-dasharray="1 4.236"/>
+            <path d="M12 12l24 24M12 36l24-24"/>
+            <path d="M24 1l3.6 19.4L45 24l-17.4 3.6L24 47l-3.6-19.4L3 24l17.4-3.6Z" fill="#17131a"/>
+            <path d="M24 1v23l-3.6-3.6ZM45 24H24l3.6-3.6ZM24 47V24l3.6 3.6ZM3 24h21l-3.6 3.6Z" fill="currentColor"/>
+          </svg>
+          GRAND LINE · HORO HORO XMAS
+        </p>
+        <h1 id="artemis-title">万里阳光号 <span>幽灵公主圣诞舱</span></h1>
+        <div class="artemis-boarding">
+          <button class="artemis-board" type="button">登船
+            <svg width="26" height="16" viewBox="0 0 26 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+              <path d="M1 8h23m-7-6 7 6-7 6"/>
+            </svg>
+          </button>
+          <button class="artemis-guide-toggle" type="button" aria-controls="artemis-guide" aria-expanded="false">
+            <svg width="22" height="18" viewBox="0 0 22 18" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+              <rect x="1" y="2" width="20" height="14" rx="2.5"/>
+              <path d="M4 6h14M4 9h14" stroke-dasharray="1.6 1.5"/><path d="M7 12h8"/>
+            </svg>
+            操作指南
+          </button>
+        </div>
+        <dl id="artemis-guide" aria-label="操作指南" hidden>
           <dt>移动 / 舱内冲刺</dt><dd>WASD / Shift</dd>
           <dt>转头 / 交互</dt><dd>按住左键拖动 / 左键单击</dd>
           <dt>切换锁鼠</dt><dd>F</dd>
-          <dt>出舱 / 回舱</dt><dd>向前经过舷窗 / R</dd>
+          <dt>出舱 / 回舱</dt><dd>朝舷窗按住 W / R</dd>
           <dt>深空升降 / 横滚</dt><dd>空格、Shift / Q、C</dd>
           <dt>预设机位</dt><dd>1、2、3</dd>
-          <dt>自动预览</dt><dd>P</dd>
+          <dt>失重 / 自动预览</dt><dd>G / P</dd>
+          <dt>工程线框</dt><dd>V 或 E</dd>
           <dt>纯净拍照</dt><dd>H</dd>
         </dl>
-        <button class="artemis-board" type="button">登船</button>
       </div>
     </section>
     <div class="artemis-panel" hidden>
@@ -660,7 +715,7 @@ export function createHud({ captureScreenshot }) {
 
   function sync() {
     const inSpace = state.mode === 'IN_SPACE';
-    const low = state.quality === 'LOW';
+    const cinema = state.quality === 'CINEMA';
     if (state.hudHidden) setDrawer(false);
     panel.hidden = !boarded || state.hudHidden;
     panel.dataset.preview = state.autoPreview;
@@ -685,8 +740,8 @@ export function createHud({ captureScreenshot }) {
     previewButton.setAttribute('aria-pressed', state.autoPreview);
     previewButton.setAttribute('aria-label', previewLabel);
     previewTooltip.textContent = previewLabel + ' · P';
-    qualityLabel.textContent = low ? '流畅' : '标准';
-    qualityButton.setAttribute('aria-pressed', low);
+    qualityLabel.textContent = cinema ? '电影' : '流畅';
+    qualityButton.setAttribute('aria-pressed', cinema);
     reflectionButton.setAttribute('aria-pressed', state.deckReflection);
     reflectionLabel.textContent = state.deckReflection ? '开启' : '关闭';
     lightLabel.textContent = lights[state.lightingPreset];
@@ -737,7 +792,7 @@ export function createHud({ captureScreenshot }) {
       state.lightingPreset = presets[(current + 1) % presets.length];
     },
     return: () => emit('navigation:return'),
-    quality: () => { state.quality = state.quality === 'HIGH' ? 'LOW' : 'HIGH'; },
+    quality: () => { state.quality = state.quality === 'CINEMA' ? 'FLOW' : 'CINEMA'; },
     'deck-reflection': () => { state.deckReflection = !state.deckReflection; },
     mute: () => { state.audioMuted = !state.audioMuted; },
     preview: () => emit('navigation:preview'),
@@ -751,9 +806,20 @@ export function createHud({ captureScreenshot }) {
     },
   };
 
-  find('.artemis-board').addEventListener('click', board);
+  const boardButton = find('.artemis-board');
+  const guideButton = find('.artemis-guide-toggle');
+  const guide = find('#artemis-guide');
+  boardButton.addEventListener('click', board);
+  guideButton.addEventListener('click', () => {
+    guide.hidden = !guide.hidden;
+    guideButton.setAttribute('aria-expanded', String(!guide.hidden));
+  });
   welcome.addEventListener('keydown', event => {
-    if (event.code === 'Tab') event.preventDefault();
+    if (event.code === 'Tab') {
+      event.preventDefault();
+      (event.target === boardButton ? guideButton : boardButton).focus();
+    }
+    if (event.code === 'Escape' && !guide.hidden) guideButton.click();
   });
   find('input').addEventListener('input', event => {
     emit('navigation:sensitivity', event.currentTarget.valueAsNumber);
@@ -874,6 +940,6 @@ export function createHud({ captureScreenshot }) {
   }
 
   sync();
-  find('.artemis-board').focus({ preventScroll: true });
+  boardButton.focus({ preventScroll: true });
   return { update };
 }

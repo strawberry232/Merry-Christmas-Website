@@ -5,7 +5,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { TRACKS } from '../core/audio.js';
 import { compassRose, ghostCrest } from '../world/maritimeArt.js';
 import { createFloorContact } from '../world/floorContact.js';
-import { emit, on, registerMovableProp } from '../core/state.js';
+import { emit, on, registerMovableProp, state } from '../core/state.js';
 
 const colors = [0xb98370, 0xbd7897, 0xa99269, 0x957b91, 0x849990];
 
@@ -189,6 +189,31 @@ export function createVinylCorner(audio) {
     -2.03,0.009,.93);
   rug.name = 'Woven lounge rug';
   rug.rotation.x = -Math.PI/2;
+  const knit = paintMap(128, 128, ctx => {
+    ctx.fillStyle = '#666';
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = '#aaa';
+    for (let y = 0; y < 128; y += 2) {
+      for (let x = 0; x < 128; x += 4) ctx.fillRect(x + y % 4, y, 2, 1.5);
+    }
+  });
+  knit.colorSpace = THREE.NoColorSpace;
+  knit.wrapS = knit.wrapT = THREE.RepeatWrapping;
+  knit.repeat.set(13, 15);
+  const velvet = new THREE.MeshPhysicalMaterial({
+    map: rug.material.map, bumpMap: knit, bumpScale: .0012,
+    roughness: .95, sheen: .21, sheenColor: 0xbc8164, sheenRoughness: .84,
+  });
+  const original = rug.material;
+  const border = createFloorContact('Lounge rug binding', 4.01, 4.44, .87, 'binding');
+  border.position.set(rug.position.x, .004, rug.position.z);
+  group.add(border);
+  function finishRug(quality) {
+    border.visible = quality === 'CINEMA';
+    rug.material = border.visible ? velvet : original;
+  }
+  on('quality', finishRug);
+  finishRug(state.quality);
   const chair = new THREE.Group();
   chair.name = 'Leather armchair';
   chair.position.set(-2.99,0,2.25);

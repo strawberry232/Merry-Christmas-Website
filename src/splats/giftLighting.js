@@ -3,6 +3,12 @@ import * as THREE from 'three';
 const directLight = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
 // Local lights outside their range or cone already contribute exactly zero.
 const directLighting = THREE.ShaderChunk.lights_fragment_begin.replaceAll(directLight, `if (directLight.visible) { ${directLight} }`);
+// Give Three's PCFSoft kernel its configured texel radius while keeping its center fixed.
+const shadowParameters = THREE.ShaderChunk.shadowmap_pars_fragment
+  .replace('float dx = texelSize.x;\n\t\t\tfloat dy = texelSize.y;',
+    'vec2 kernelStep = texelSize * shadowRadius;\n\t\t\tfloat dx = kernelStep.x;\n\t\t\tfloat dy = kernelStep.y;')
+  .replace('uv -= f * texelSize;', 'uv -= f * texelSize + .5 * (kernelStep - texelSize);')
+  .replace('uv + texelSize, shadowCoord.z', 'uv + kernelStep, shadowCoord.z');
 const lightParameters = THREE.ShaderChunk.lights_pars_begin.replace(
   'vec3 lVector = pointLight.position - geometryPosition;', /* glsl */ `
     vec3 lVector = pointLight.position - geometryPosition;
@@ -67,6 +73,7 @@ export function createGiftLighting(camera) {
         uniform vec3 giftFillMin;
         uniform vec3 giftFillMax;
       ` + shader.fragmentShader
+        .replace('#include <shadowmap_pars_fragment>', shadowParameters)
         .replace('#include <lights_pars_begin>', lightParameters)
         .replace('#include <lights_fragment_begin>', overflowLighting);
     };

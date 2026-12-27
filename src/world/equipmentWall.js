@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { TRACKS } from '../core/audio.js';
-import { on } from '../core/state.js';
+import { on, state } from '../core/state.js';
 import { compassRose } from './maritimeArt.js';
 
 // Adapted from equipmentWall() in artemis-original/src/ship.js (MIT).
@@ -81,7 +81,7 @@ export function addRightEquipmentWall(add, box, panel, wood, black, environment)
     color: 0x2e1c15, roughness: .67, metalness: .18, envMap: environment, envMapIntensity: .14,
   });
   const veneer = new THREE.MeshStandardMaterial({
-    map: wood.map, bumpMap: wood.bumpMap, bumpScale: .010,
+    map: wood.map, bumpMap: wood.bumpMap, bumpScale: .004,
     roughness: .63, metalness: .025, envMap: environment, envMapIntensity: .16, vertexColors: true,
     lightMap: coveLightMap(),
   });
@@ -90,6 +90,14 @@ export function addRightEquipmentWall(add, box, panel, wood, black, environment)
   });
   const warm = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffdfa8).multiplyScalar(1.17) });
   const cove = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffcf89).multiplyScalar(.10) });
+  function setLightQuality(quality) {
+    const cinema = quality === 'CINEMA';
+    warm.color.setHex(cinema ? 0xffd89b : 0xffdfa8).multiplyScalar(cinema ? 1.025 : 1.17);
+    cove.color.setHex(0xffcf89).multiplyScalar(cinema ? .19 : .10);
+    veneer.lightMapIntensity = cinema ? 1.22 : 1;
+  }
+  on('quality', setLightQuality);
+  setLightQuality(state.quality);
   const indicator = new THREE.MeshBasicMaterial({ vertexColors: true });
   const lampTints = [0x886544, 0x536c60, 0x805967, 0x382b2d].map(code => new THREE.Color(code));
   const faceTints = [0xc9b6a1, 0xefc8ad].map(code => new THREE.Color(code));
@@ -141,9 +149,9 @@ export function addRightEquipmentWall(add, box, panel, wood, black, environment)
       if (type === 'light' || type === 'vertical') {
         const vertical = type === 'vertical';
         const w = vertical ? .018 : width * (.37 + .17 * variety);
-        const h = vertical ? height * .45 : .010;
+        const h = vertical ? height * .45 : .016;
         panel(black, w + .039, h + .034, .027, face - .006, y + .008, z, yaw, .009);
-        inset(warm, .022, .008, 0, w, h, .006).name = 'Starboard warm light slots';
+        panel(warm, w, h, .008, face - .024, y + .008, z, yaw, .003).name = 'Starboard warm light slots';
       } else if (type === 'vent') {
         panel(black, width * .69, height * .56, .030, face - .011, y, z, yaw, .013);
         for (let row = 0; row < 6; row++) {

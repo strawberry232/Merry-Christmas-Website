@@ -15,7 +15,7 @@ const movementKeys = new Set([
 ]);
 
 const shots = [
-  { position: [-.23, 1.34, 1.54], target: [-.25, 1.12, -3.25] },
+  { position: [-.23, 1.34, 1.54], target: [-.25, .90, -3.25] },
   { position: [-0.04, 1.48, 0.57], target: [2.16, 1.39, -2.24] },
   { position: [0.14, 1.46, 0.48], target: [-2.36, 0.82, 2.26] },
 ];
@@ -28,7 +28,7 @@ export function createController({
   const windowApproachZ = port.z - 1.35;
   const windowApproachExitZ = windowApproachZ - .15;
   const obstacles = new Set(collisionBoxes);
-  const bodies = flightBodies.map(({ object, radius }) => ({ object, radius, center: new THREE.Vector3() }));
+  const bodies = flightBodies.map(body => ({ ...body, center: new THREE.Vector3() }));
   const hull = new THREE.Box3(
     new THREE.Vector3(-width / 2 - 0.36, -0.36, port.z - 0.36),
     new THREE.Vector3(width / 2 + 0.36, height + 0.36, depth / 2 + 0.36),
@@ -220,7 +220,10 @@ export function createController({
   }
 
   function refreshBodies() {
-    for (const { object, center } of bodies) object.getWorldPosition(center);
+    bodies.forEach((body, index) => {
+      body.radius = flightBodies[index].radius;
+      body.object.getWorldPosition(body.center);
+    });
   }
 
   function fly(delta) {
@@ -518,7 +521,7 @@ export function createController({
   function update(delta) {
     walker.velocity.set(0, 0, 0);
     if (!active) return;
-    let fov = manualFov(camera.aspect);
+    let fov = manualFov(camera.aspect, cabinMode());
     if (transit) moveAlongTransit(delta);
     else if (state.autoPreview) {
       const shot = preview.update(delta);

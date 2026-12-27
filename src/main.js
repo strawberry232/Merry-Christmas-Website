@@ -29,7 +29,7 @@ const giftLighting = createGiftLighting(camera);
 const cabin = createCabin(scene, giftLighting.apply);
 const space = createSpace(scene);
 const furniture = createFurniture(scene.environment, giftLighting.apply);
-const christmasTree = createChristmasTree(camera);
+const christmasTree = createChristmasTree();
 const audio = createAudio();
 const vinyl = createVinylCorner(audio);
 const obstacles = [...furniture.colliders, christmasTree.collider, ...vinyl.colliders];
@@ -99,7 +99,7 @@ const hud = createHud({ captureScreenshot: engine.captureScreenshot });
 function fitCamera() {
   if (state.autoPreview) return;
   const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-  camera.fov = manualFov(aspect);
+  camera.fov = manualFov(aspect, state.mode === 'IN_CABIN');
   camera.updateProjectionMatrix();
 }
 
@@ -122,7 +122,9 @@ engine.renderer.setAnimationLoop((time) => {
   toys.update(delta, elapsed);
   effects.update(elapsed);
   zeroGravity.update(delta);
-  furniture.syncKumashi();
+  toys.syncFloorContacts();
+  effects.syncFloorContacts();
+  furniture.syncContacts();
   ribbons.sync();
   interaction.update(time);
   const splatsVisible = effects.hasSplats;

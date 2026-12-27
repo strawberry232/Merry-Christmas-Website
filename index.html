@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
-    <title>万里阳光号 · 幽灵公主圣诞舱</title>
+    <title>圣诞船舱 · 草莓铣礼作品集</title>
+    <meta name="description" content="草莓铣礼作品集中的个人三维交互练习。探索圣诞船舱，打开礼盒，透过舷窗看地球。">
     <style>
       html, body {
         width: 100%;
@@ -21,9 +22,19 @@
         height: 100%;
       }
     </style>
+  <style>
+      body .artemis-shortcuts{bottom:calc(max(var(--gutter), env(safe-area-inset-bottom)) + 16px)}
+      .site-info{position:fixed;z-index:2000;left:50%;transform:translateX(-50%);bottom:max(2px,env(safe-area-inset-bottom));display:flex;gap:12px;padding:1px 8px;border-radius:5px;white-space:nowrap;font:12px/16px system-ui,sans-serif;background:rgba(17,16,34,.76);pointer-events:auto}
+      .site-info a{color:#fff;text-decoration:none}
+      .site-info a:hover{text-decoration:underline}
+    </style>
   </head>
   <body>
     <canvas id="viewport" aria-label="万里阳光号的幽灵公主圣诞舱与窗外的地球"></canvas>
     <script type="module" src="/src/main.js"></script>
+    <footer class="site-info">
+      <a href="https://strawberry232.cn/">草莓铣礼作品集</a>
+      <a id="icp-filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">赣ICP备2026034927号-1</a>
+    </footer>
   </body>
 </html>

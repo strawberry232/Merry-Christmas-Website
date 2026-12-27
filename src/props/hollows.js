@@ -3,6 +3,7 @@ import { hollowAssetUrl } from '../config/gifts.js';
 import { emit } from '../core/state.js';
 import { freezeTransform } from '../core/staticTransform.js';
 import { loadGiftAsset } from '../splats/giftModels.js';
+import { bindCharacterFinish } from '../world/cabinModelLook.js';
 
 export function createNegativeHollows(parent, environment, applyGiftLighting) {
   const pick = new THREE.BoxGeometry(1, 1, 1);
@@ -43,6 +44,7 @@ export function createNegativeHollows(parent, environment, applyGiftLighting) {
         model.scale.setScalar(scale);
         model.position.y = -bounds.getCenter(new THREE.Vector3()).y * scale;
         target.scale.copy(halfSize).multiplyScalar(2).addScalar(.04);
+        bindCharacterFinish(model, false, applyGiftLighting);
         puppet.add(model);
         model.traverse(freezeTransform);
         freezeTransform(target);
@@ -61,7 +63,7 @@ export function createNegativeHollows(parent, environment, applyGiftLighting) {
     environment, fillLight: false, environmentIntensity: .28, emissive: 0xdce9ff, emissiveIntensity: .008,
   }).then(({ node, bounds }) => {
     for (const hollow of hollows) hollow.mount(node, bounds);
-    applyGiftLighting(node);
+
   }).catch(error => console.warn('消极幽灵模型加载失败', error));
 
   let time = 0;

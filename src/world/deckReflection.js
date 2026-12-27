@@ -3,8 +3,6 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 
 // Adapted from artemis-original/src/deck-reflection.js (MIT, public/licenses/artemis-original.txt).
 export const deckReflectionLayer = 1;
-const reflectionWidth = 256;
-const reflectionHeight = 144;
 
 const shader = {
   name: 'Soft deck reflection',
@@ -12,7 +10,7 @@ const shader = {
     tDiffuse: { value: null },
     color: { value: null },
     textureMatrix: { value: null },
-    stepSize: { value: new THREE.Vector2(1 / reflectionWidth, 1 / reflectionHeight) },
+    stepSize: { value: new THREE.Vector2() },
   },
   vertexShader: /* glsl */ `
     uniform mat4 textureMatrix;
@@ -53,7 +51,7 @@ const shader = {
   `,
 };
 
-export function createDeckReflection(width, depth) {
+export function createDeckReflection(width, depth, [reflectionWidth, reflectionHeight, interval]) {
   const mesh = new Reflector(new THREE.PlaneGeometry(width, depth), {
     textureWidth: reflectionWidth,
     textureHeight: reflectionHeight,
@@ -66,11 +64,12 @@ export function createDeckReflection(width, depth) {
   mesh.position.y = -.001;
   mesh.camera.layers.set(deckReflectionLayer);
   mesh.visible = false;
+  mesh.material.uniforms.stepSize.value.set(1 / reflectionWidth, 1 / reflectionHeight);
 
   const draw = mesh.onBeforeRender;
   let frame = 0;
   mesh.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
-    if (frame++ % 3 !== 0) return;
+    if (frame++ % interval !== 0) return;
     const shadowsPending = renderer.shadowMap.needsUpdate;
     renderer.shadowMap.needsUpdate = false;
     try {
@@ -82,6 +81,12 @@ export function createDeckReflection(width, depth) {
 
   return {
     mesh,
+    configure([width, height, cadence]) {
+      mesh.getRenderTarget().setSize(width, height);
+      mesh.material.uniforms.stepSize.value.set(1 / width, 1 / height);
+      interval = cadence;
+      frame = 0;
+    },
     setEnabled(enabled) {
       if (mesh.visible === enabled) return;
       mesh.visible = enabled;

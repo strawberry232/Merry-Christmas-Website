@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { emit, registerMovableProp, state } from '../core/state.js';
+import { emit, on, registerMovableProp, state } from '../core/state.js';
 import { freezeTransform } from '../core/staticTransform.js';
 import { batchStaticMeshes } from '../core/staticMeshes.js';
 import { loadGiftAsset } from '../splats/giftModels.js';
 import { anchorBadge, compassRose, ghostCrest, hollowBadge, strawHatSkull } from '../world/maritimeArt.js';
-import { createFloorContact } from '../world/floorContact.js';
+import { bindCharacterFinish } from '../world/cabinModelLook.js';
+import { createFloorContact, updateFloorContact } from '../world/floorContact.js';
 
 function artwork(width, height, paint) {
   const canvas = document.createElement('canvas');
@@ -49,35 +50,46 @@ function walnutMap() {
   });
 }
 
-function quiltMap(relief = false) {
-  const map = artwork(512, 512, ctx => {
-    ctx.fillStyle = relief ? '#a6a6a6' : '#eee7db';
-    ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 512; i += 3) {
-      ctx.fillStyle = relief ? 'rgba(43,43,43,0.12)' : 'rgba(125,107,92,0.08)';
-      ctx.fillRect(i, 0, 1, 512);
-      ctx.fillRect(0, i, 512, 1);
+// Use the same thread positions for tint and relief.
+function linenMap(relief = false) {
+  const size = 512;
+  const map = artwork(size, size, ctx => {
+    const image = ctx.createImageData(size, size);
+    let seed = 7105;
+    const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const yarn = Array.from({ length: size }, () => rand() - .5);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const thread = ((x + y) & 7) < 4 ? x : y;
+        const h = ((thread & 3) % 3 ? .4 : -.4) + .42 * yarn[thread] +
+          .22 * yarn[(x + y) % size] + .65 * (rand() - .5);
+        const value = relief ? 128 + 104 * h : 233 + 23 * h + 13 * yarn[y >> 1] + 8 * yarn[x >> 2];
+        const i = (y * size + x) * 4;
+        image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
+        image.data[i + 3] = 255;
+      }
     }
-    ctx.strokeStyle = relief ? 'rgba(38,38,38,0.34)' : 'rgba(159,137,116,0.19)';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([3, 3]);
-    for (const x of [14, 131, 256, 381, 498]) {
-      ctx.beginPath();
-      ctx.moveTo(x, 10);
-      ctx.bezierCurveTo(x - 4, 153, x + 8, 364, x, 502);
-      ctx.stroke();
-    }
-    for (const y of [13, 141, 265, 391, 497]) {
-      ctx.beginPath();
-      ctx.moveTo(10, y);
-      ctx.quadraticCurveTo(259, y + 9, 502, y);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    ctx.strokeRect(7, 7, 498, 498);
+    ctx.putImageData(image, 0, 0);
   });
   if (relief) map.colorSpace = THREE.NoColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 4);
   return map;
+}
+
+function pillowGeometry(side) {
+  const pillow = new THREE.BoxGeometry(.72, .205, .49, 40, 4, 30);
+  const p = pillow.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i), y = p.getY(i);
+    const u = x / .36, v = z / .245;
+    const fill = Math.max(0, (1 - u * u) * (1 - v * v)) ** .42;
+    const pinch = Math.sin(18 * v + 6 * u + side) * u ** 6 + Math.cos(22 * u - 5 * v) * v ** 6;
+    p.setXYZ(i, x * (1 - .044 * v * v), y * (.15 + fill + .07 * pinch) +
+      .011 * Math.sin(4 * u - side * v) * v, z * (1 - .045 * u * u));
+  }
+  pillow.computeVertexNormals();
+  return pillow;
 }
 
 function addRecessedStrip(parent, name, length, y, z, color) {
@@ -89,7 +101,21 @@ function addRecessedStrip(parent, name, length, y, z, color) {
   strip.rotation.x = Math.PI / 2;
 }
 
-const mattress = { width: 1.79, length: 2.23, centerZ: .014 };
+const mattress = { width: 1.79, length: 2.23, centerZ: .014, centerY: .499, thickness: .171 };
+
+function addFootContacts(parent, name, placements, width, depth) {
+  const contacts = new THREE.Group();
+  contacts.name = name;
+  for (const [x, z] of placements) {
+    const foot = createFloorContact(`${name} patch`, width, depth, .43);
+    foot.position.set(x, .008, z);
+    contacts.add(foot);
+  }
+  function sync(quality) { contacts.visible = quality === 'CINEMA'; }
+  on('quality', sync);
+  sync(state.quality);
+  parent.add(contacts);
+}
 
 function createQuiltSurface() {
   const width = 2.08;
@@ -103,7 +129,7 @@ function createQuiltSurface() {
   const turnLength = Math.PI * radius;
   const directionX = .62;
   const directionZ = Math.sqrt(1 - directionX ** 2);
-  const outerCorner = directionX * width / 2 + directionZ * tail;
+  let outerCorner = 0;
   const bounds = new THREE.Box3(
     new THREE.Vector3(-width / 2 - .032, -.33, head - .04),
     new THREE.Vector3(width / 2 + .032, .39, tail + .045),
@@ -113,22 +139,50 @@ function createQuiltSurface() {
   function surfaceHeight(x, z) {
     const u = THREE.MathUtils.clamp(x / width + .5, 0, 1);
     const v = THREE.MathUtils.clamp((z - head) / length, 0, 1);
-    const sourceX = -2.83 * (u - .5) - .15;
-    const sourceZ = 1.325 - 3.59 * v;
-    const fold = phase => {
-      const wave = Math.sin(phase);
-      return wave * .42 + (.5 + .5 * wave) ** 5 * .66;
-    };
+    // Each crease softens and spreads as it travels away from the pull.
     const folds =
-      .055 * fold(sourceZ * 9.6 + sourceX * 8.3 + Math.sin(sourceX * 6 - sourceZ * 2) * 1.36) +
-      .041 * fold(sourceZ * 4.2 - sourceX * 13.6 + Math.sin(sourceZ * 3.3) * 1.65);
-    const crease = .023 * Math.sin(sourceX * 33.3 - sourceZ * 19.2) * Math.sin(sourceX * 5 + sourceZ * 5) ** 4;
-    const loft = Math.sin(Math.PI * u) ** .34 * Math.sin(Math.PI * v) ** .30;
-    const outerSide = THREE.MathUtils.smoothstep(Math.abs(x), .82, width / 2);
-    const foot = THREE.MathUtils.smoothstep(z, 1.018, tail);
-    const sideDrape = outerSide * (.217 + .025 * Math.sin(sourceZ * 5.8));
-    const footDrape = foot * (.223 + .019 * Math.sin(sourceX * 7.8 + .7));
-    return .013 + loft * .083 + (.44 + .56 * loft) * (folds + crease) - Math.max(sideDrape, footDrape);
+      .040 * pull(x + .57 - .28 * z + .065 * Math.sin(5 * z), z - .49, .57, .055) +
+      .043 * pull(x + .27 + .76 * z + .05 * Math.sin(6 * z), z, .36, .042) +
+      .032 * pull(x - .08 - .34 * z + .07 * Math.cos(5 * z), z - .86, .52, .043) +
+      .039 * pull(z + .03 - .46 * x + .06 * Math.sin(5 * x), x - .74, .43, .052) +
+      .023 * pull(x + .44 - .7 * z, z - 1.07, .28, .023) +
+      .021 * pull(x - .64 + .28 * z, z + .31, .33, .021) +
+      .018 * pull(z + .57 * x - 1.26, x - .96, .36, .025) +
+      .029 * pull(z - .67 - .2 * x, x - .82, .28, .029) +
+      .022 * pull(z + .33 - .16 * x, x + .12, .57, .032);
+    const loft = Math.sin(Math.PI * u) ** .36 * Math.sin(Math.PI * v) ** .35;
+    const billow = .016 * Math.sin(8 * x - 2 * z + Math.sin(6 * z)) + .011 * Math.sin(10 * z + 4 * x);
+    const wrinkle = .0035 * Math.sin(36 * x + 9 * z + 2 * Math.sin(z * 9 - x * 4)) *
+      Math.cos(6 * x + 11 * z) + .0009 * Math.sin(52 * z - 25 * x + Math.sin(x * 7));
+    const side = THREE.MathUtils.smoothstep(Math.abs(x) + .012 * Math.cos(7 * z), mattress.width / 2 - .068, width / 2 + .03);
+    const foot = THREE.MathUtils.smoothstep(z + .009 * Math.sin(8 * x), mattress.centerZ + mattress.length / 2 - .055, tail + .02);
+    const overhang = .245 * Math.hypot(side, foot) - .038 * side * foot +
+      side * (.024 * Math.sin(12 * z + x * 4) + .015 * Math.cos(26 * z)) +
+      foot * (.026 * Math.cos(9 * x + Math.sin(7 * x)) + .012 * Math.sin(23 * x));
+    return .029 + loft * (.077 + folds + billow + wrinkle) - overhang;
+  }
+
+  function pull(across, along, reach, spread) {
+    const t = across / (spread + .055 * Math.abs(along));
+    return Math.exp(-((along / reach) ** 2)) *
+      (.70 * Math.exp(-((t + 1.3) ** 2)) - Math.exp(-t * t));
+  }
+
+  // The turn-down stays behind the moving diagonal crease when opening.
+  function createTurnDown() {
+    const band = new THREE.PlaneGeometry(1, 1, 104, 18);
+    const { position, uv } = band.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const t = 1 - uv.getY(i);
+      const x = (uv.getX(i) - .5) * (width - .034 + .012 * Math.sin(t * Math.PI));
+      const z = head + .018 + t * (.264 + .056 * Math.sin(4 * x) - .028 * Math.cos(7 * x)) +
+        .024 * Math.sin(t * Math.PI);
+      const roll = .042 * Math.sin(Math.PI * t) ** .48 + .008 * Math.sin(x * 16 + t * 2) * t;
+      position.setXYZ(i, x, surfaceHeight(x, z) + thicknessAt(x, z) * thickness / 2 + .006 + roll, z);
+      uv.setY(i, (1 - t) * .15);
+    }
+    band.computeVertexNormals();
+    return band;
   }
 
   function thicknessAt(x, z) {
@@ -137,45 +191,72 @@ function createQuiltSurface() {
     return 1 - .26 * Math.max(side, end);
   }
 
-  function makeSurface(segments, shaded) {
+  function makeSurface(segments) {
     const geometry = new THREE.BoxGeometry(width, thickness, length, segments, 2, segments);
     const positions = geometry.attributes.position;
     positions.setUsage(THREE.DynamicDrawUsage);
     geometry.attributes.normal.setUsage(THREE.DynamicDrawUsage);
-    const color = shaded ? new Float32Array(positions.count * 3) : null;
+    const color = new Float32Array(positions.count * 3);
     const foldVertices = [];
+    const seam = new Map();
     for (let i = 0; i < positions.count; i++) {
       const baseX = positions.getX(i);
       const baseZ = positions.getZ(i) + center;
       const taper = THREE.MathUtils.smoothstep(baseZ, head, tail);
-      const x = baseX + .018 * Math.sin(baseZ * 4.1 + baseX) * taper;
-      const z = baseZ + .024 * Math.sin(baseX * 6.2 - baseZ * 3.2) * taper;
+      const layerY = positions.getY(i);
+      const piping = Math.abs(layerY) < 1e-5 ? .008 : 0;
+      const side = THREE.MathUtils.smoothstep(Math.abs(baseX), .83, width / 2);
+      const foot = THREE.MathUtils.smoothstep(baseZ, 1, tail);
+      const x = baseX + .011 * Math.sin(baseZ * 4.1 + baseX) * taper + piping * baseX / (width / 2);
+      const z = baseZ + .013 * Math.sin(baseX * 6.2 - baseZ * 3.2) * taper + piping * (baseZ - center) / (length / 2);
       const layer = positions.getY(i) * thicknessAt(x, z);
       const y = surfaceHeight(x, z);
-      const projection = x * directionX + z * directionZ;
-      positions.setXYZ(i, x, y + layer, z);
-      if (projection > openCrease) foldVertices.push({ i, x, y, z, layer, projection });
-
-      if (color) {
-        const step = .047;
-        const neighbors = (surfaceHeight(x + step, z) + surfaceHeight(x - step, z) +
-          surfaceHeight(x, z + step) + surfaceHeight(x, z - step)) / 4;
-        const trough = THREE.MathUtils.clamp((neighbors - y) * 28, 0, .18);
-        const hem = .045 * Math.max(THREE.MathUtils.smoothstep(Math.abs(x), .86, width / 2),
-          THREE.MathUtils.smoothstep(z, 1.06, tail));
-        const shade = 1 - trough - hem - (layer < 0 ? .07 : 0);
-        color.fill(shade, i * 3, i * 3 + 3);
+      if (Math.abs(baseX) >= width / 2 - 1e-5 || baseZ <= head + 1e-5 || baseZ >= tail - 1e-5) {
+        const key = [baseX, layerY, baseZ].map(value => Math.round(value * 1e5)).join('/');
+        if (!seam.has(key)) seam.set(key, []);
+        seam.get(key).push(i);
       }
+      const drapedX = x + side * (.019 * Math.sin(21 * z + x) + .009 * Math.sin(39 * z));
+      const drapedZ = z + foot * (.022 * Math.sin(17 * x + z) + .011 * Math.sin(33 * x));
+      const projection = drapedX * directionX + drapedZ * directionZ;
+      outerCorner = Math.max(outerCorner, projection);
+      positions.setXYZ(i, drapedX, y + layer, drapedZ);
+      if (projection > openCrease) foldVertices.push({ i, x: drapedX, y, z: drapedZ, layer, projection });
+
+      const step = .047;
+      const neighbors = (surfaceHeight(x + step, z) + surfaceHeight(x - step, z) +
+        surfaceHeight(x, z + step) + surfaceHeight(x, z - step)) / 4;
+      const trough = THREE.MathUtils.clamp((neighbors - y) * 24, 0, .32);
+      const hem = .13 * Math.max(side, foot);
+      const cuff = .32 * (1 - THREE.MathUtils.smoothstep(z - .056 * Math.sin(4 * x) + .028 * Math.cos(7 * x), -.413, -.34));
+      const shade = (1 - trough - hem) * (1 - cuff) * (layer < 0 ? .85 : 1);
+      color.fill(shade, i * 3, i * 3 + 3);
     }
     geometry.boundingBox = bounds;
     geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
-    if (color) {
-      geometry.setAttribute('color', new THREE.BufferAttribute(color, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(color, 3));
+    const joins = [...seam.values()].filter(indices => indices.length > 1);
+    const average = new THREE.Vector3();
+    const corner = new THREE.Vector3();
+    function updateNormals() {
       geometry.computeVertexNormals();
+      if (state.quality !== 'CINEMA') return;
+      const normals = geometry.attributes.normal;
+      // Smooth the stitched edges while retaining the separate UV faces.
+      for (const indices of joins) {
+        average.set(0, 0, 0);
+        for (const i of indices) average.add(corner.fromBufferAttribute(normals, i));
+        average.normalize();
+        for (const i of indices) {
+          corner.fromBufferAttribute(normals, i).lerp(average, .72).normalize();
+          normals.setXYZ(i, corner.x, corner.y, corner.z);
+        }
+      }
     }
 
     return {
       geometry,
+      updateNormals,
       fold(crease) {
         for (const { i, x, y, z, layer, projection } of foldVertices) {
           const distance = projection - crease;
@@ -192,22 +273,23 @@ function createQuiltSurface() {
           positions.setXYZ(i, foldedX, level + 2 * radius * fraction + layer * Math.cos(angle), foldedZ);
         }
         positions.needsUpdate = true;
-        if (shaded) geometry.computeVertexNormals();
+        updateNormals();
       },
     };
   }
 
-  const duvet = makeSurface(48, true);
+  const duvet = makeSurface(104);
+  on('quality', duvet.updateNormals);
+  duvet.updateNormals();
   const size = bounds.getSize(new THREE.Vector3());
   const offset = bounds.getCenter(new THREE.Vector3());
   const picker = new THREE.BoxGeometry(size.x, size.y, size.z).translate(offset.x, offset.y, offset.z);
   return {
     geometry: duvet.geometry,
+    turnDown: createTurnDown(),
     picker,
     deform(t) {
-      const crease = THREE.MathUtils.lerp(outerCorner, openCrease, t);
-      duvet.fold(crease);
-      return crease;
+      duvet.fold(THREE.MathUtils.lerp(outerCorner, openCrease, t));
     },
   };
 }
@@ -248,11 +330,17 @@ function createBed(parent, wood) {
   bed.position.set(-2.83, 0, -1.69);
   parent.add(bed);
   const cream = new THREE.MeshStandardMaterial({ color: 0xaaa092, roughness: 0.94 });
-  const cushion = new THREE.MeshStandardMaterial({ color: 0xbeb19f, roughness: 0.94 });
-  const quiltMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd8cec0, map: quiltMap(), bumpMap: quiltMap(true), bumpScale: .010,
-    side: THREE.DoubleSide, roughness: .94, vertexColors: true,
+  const map = linenMap(), bumpMap = linenMap(true);
+  const cushion = new THREE.MeshStandardMaterial({
+    color: 0xe3dad0, map, bumpMap, bumpScale: .00065, roughness: .91, side: THREE.DoubleSide,
   });
+  const quiltMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0x34545b, map, bumpMap, bumpScale: .0018,
+    side: THREE.DoubleSide, roughness: .91, vertexColors: true, sheenColor: 0xa0bfca, sheenRoughness: .76,
+  });
+  const setFabric = quality => { quiltMaterial.sheen = quality === 'CINEMA' ? .33 : 0; };
+  on('quality', setFabric);
+  setFabric(state.quality);
   const darkWalnut = wood.clone();
   darkWalnut.color.setHex(0x896c5c);
   darkWalnut.roughness = 0.71;
@@ -278,10 +366,11 @@ function createBed(parent, wood) {
   block(bed, darkWalnut, 0, 0.421, 0, 1.80, 0.059, 2.29, 0.025);
   block(bed, leather, 0, 0.637, -1.13, 1.82, 0.842, 0.199, 0.090, true).name = 'Padded leather headboard';
   for (const x of [-0.55, 0, 0.55]) block(bed, inset, x, 0.717, -1.037, 0.529, 0.571, 0.079, 0.039);
-  block(bed, cream, 0, 0.499, mattress.centerZ, mattress.width, 0.171, mattress.length, 0.078, true);
+  block(bed, cream, 0, mattress.centerY, mattress.centerZ,
+    mattress.width, mattress.thickness, mattress.length, 0.078, true);
   const pillows = [];
   for (const [x, z, rotation] of [[-0.42, -0.83, 0.12], [0.40, -0.80, -0.10]]) {
-    const pillow = block(bed, cushion, x, 0.686, z, 0.72, 0.205, 0.49, 0.098, true);
+    const pillow = mount(bed, pillowGeometry(Math.sign(x)), cushion, x, .686, z, true);
     pillow.name = 'Sand-colored pillow';
     pillow.rotation.set(0.10, rotation, x < 0 ? 0.06 : -0.07);
     pillows.push(pillow);
@@ -290,16 +379,23 @@ function createBed(parent, wood) {
 
   const keepsakes = new THREE.Group();
   keepsakes.name = 'Christmas card keepsake';
+  const paperWidth = .24;
+  const paperDepth = .16;
+  const paperThickness = .002;
+  const mattressTop = mattress.centerY + mattress.thickness / 2;
+  // Set the card inside the mattress edge, where the fold can clear the entire cover.
+  keepsakes.position.set(.72, mattressTop + .0007, .98);
+  keepsakes.rotation.y = Math.PI / 12;
   bed.add(keepsakes);
-  const cardTexture = cardMap();
-  const card = mount(keepsakes, new THREE.PlaneGeometry(0.24, 0.16),
-    new THREE.MeshStandardMaterial({ map: cardTexture, side: THREE.DoubleSide, roughness: 0.88 }),
-    0.73, 0.588, 1.00);
+  const paper = new THREE.MeshStandardMaterial({ color: 0xe6d0a7, roughness: .92 });
+  block(keepsakes, paper, 0, paperThickness / 2, 0, paperWidth, paperThickness, paperDepth);
+  const card = mount(keepsakes, new THREE.PlaneGeometry(paperWidth, paperDepth),
+    new THREE.MeshStandardMaterial({ map: cardMap(), roughness: .88 }), 0, paperThickness + .0002, 0);
   card.name = 'Christmas card';
-  card.rotation.set(-Math.PI / 2, Math.PI / 12, 0, 'YXZ');
-  card.visible = false;
+  card.rotation.x = -Math.PI / 2;
 
   const quilt = createQuiltSurface();
+  mount(bed, quilt.turnDown, cushion, 0, .6, 0).name = 'Folded linen edge';
   const blanket = mount(bed, quilt.geometry, quiltMaterial, 0, 0.6, 0);
   blanket.name = 'Blanket';
   const pick = mount(blanket, quilt.picker, new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }), 0, 0, 0);
@@ -313,7 +409,10 @@ function createBed(parent, wood) {
   };
 
   const collider = new THREE.Box3().setFromObject(bed);
-  bed.add(createFloorContact('Bunk contact shadow', 2.48, 2.86, .68));
+  const bedContact = createFloorContact('Bunk contact shadow', 3.1, 3.6, .76, 'box');
+  bedContact.position.y = .011;
+  bed.add(bedContact);
+  addFootContacts(bed, 'Bed feet contact shadows', [[-.69, -.93], [-.69, .93], [.69, -.93], [.69, .93]], .36, .36);
   addRecessedStrip(bed, 'Recessed rose bed light', 1.57, .161, 1.08, 0x9b5d74);
   batchStaticMeshes(bed, () => 'Bunk static trim', mesh => mesh.children.length === 0 && !pillows.includes(mesh));
   bed.traverse(object => { if (!pillows.includes(object)) freezeTransform(object); });
@@ -328,8 +427,7 @@ function createBed(parent, wood) {
       const next = THREE.MathUtils.clamp(progress + (blanketOpen ? 1 : -1) * delta * 1.15, 0, 1);
       if (next === progress) return;
       progress = next;
-      const crease = quilt.deform(THREE.MathUtils.smoothstep(progress, 0, 1));
-      card.visible = crease < 1.065;
+      quilt.deform(THREE.MathUtils.smoothstep(progress, 0, 1));
     },
   };
 }
@@ -344,7 +442,7 @@ function createDeckKumashi(parent, environment, applyGiftLighting) {
   }, { environment, fillLight: false, environmentIntensity: .30, emissiveIntensity: 0 }).then(({ node, bounds }) => {
     node.name = 'Kumashi';
     node.position.set(-1.42, -bounds.min.y, -1.31);
-    applyGiftLighting(node);
+    bindCharacterFinish(node, true, applyGiftLighting);
     node.traverse(mesh => {
       if (mesh !== node) freezeTransform(mesh);
       if (!mesh.isMesh) return;
@@ -353,12 +451,19 @@ function createDeckKumashi(parent, environment, applyGiftLighting) {
     const size = bounds.getSize(new THREE.Vector3());
     const halfSize = size.clone().multiplyScalar(.5);
     restingBounds.copy(bounds).translate(node.position);
-    const contact = createFloorContact('Kumashi contact shadow', size.x * 1.52, size.z * 1.56, .66);
+    const contact = createFloorContact('Kumashi contact shadow', size.x * 1.52, size.z * 1.56, .84);
+    contact.position.y = .011;
+    const feet = [-1, 1].map(sign => {
+      const patch = createFloorContact('Kumashi foot', .33, .24, .82);
+      patch.position.y = .012;
+      parent.add(patch);
+      return { patch, local: new THREE.Vector3(sign * size.x * .19, 0, 0).applyQuaternion(node.quaternion.clone().invert()) };
+    });
     parent.add(node, contact);
     const body = registerMovableProp(node, {
       kind: 'kumashi', radius: halfSize.length(), halfExtents: halfSize.toArray(), centerY: halfSize.y,
     });
-    prop = { node, body, contact };
+    prop = { node, body, contact, feet };
     update();
   }).catch(error => console.warn('库玛西模型加载失败', error));
 
@@ -367,10 +472,13 @@ function createDeckKumashi(parent, environment, applyGiftLighting) {
     const { node, body, contact } = prop;
     if (state.zeroGravity || body.gravityManaged) collider.makeEmpty();
     else collider.copy(restingBounds);
-    contact.position.x = node.position.x;
-    contact.position.z = node.position.z;
-    contact.visible = node.position.y < .60;
-    contact.material.opacity = .66 * (1 - THREE.MathUtils.smoothstep(node.position.y, .035, .60));
+    const lift = node.position.y - body.initialPosition.y;
+    updateFloorContact(contact, node.position, lift);
+    for (const { patch, local } of prop.feet) {
+      patch.position.copy(local).applyQuaternion(node.quaternion).add(node.position);
+      patch.position.y = .012;
+      updateFloorContact(patch, patch.position, lift, state.quality === 'CINEMA' ? 1 : 0);
+    }
   }
 
   return { collider, update };
@@ -669,6 +777,7 @@ function createDeskDetails(desk, drawer, wood, alloy, trim) {
   cane.name='Drawer candy cane';
   cane.rotation.y=-.20;
   return {
+    clock, plate,
     targets,
     update(delta) {
       updateClock(delta);
@@ -778,6 +887,7 @@ function addNauticalDeskProps(desk, trim) {
     },
   };
   return {
+    hat, topper, pose,
     targets: [...topper.children, dome],
     update(delta) {
       if (hatHop < 1) {
@@ -813,6 +923,9 @@ function addBarrelMug(mug) {
     }
   });
   const timber = new THREE.MeshStandardMaterial({ map: staves, roughness: .80 });
+  const polish = quality => { timber.roughness = quality === 'CINEMA' ? .48 : .80; };
+  on('quality', polish);
+  polish(state.quality);
   const profile = [
     [0, -.090], [.071, -.090], [.077, -.081], [.087, -.048], [.091, 0],
     [.089, .051], [.084, .086], [.078, .089], [.074, .077], [.073, .056], [0, .056],
@@ -850,6 +963,7 @@ function createDesk(parent, wood, alloy, trim) {
   block(desk, trim, 0, 0.945, 0.452, 2.42, 0.018, 0.016, 0.004);
   const collider = new THREE.Box3().setFromObject(desk);
   desk.add(createFloorContact('Writing desk contact shadow', 3.22, 1.31, .59));
+  addFootContacts(desk, 'Desk feet contact shadows', [[-1.20, .05], [1.20, .05]], .36, .91);
   addRecessedStrip(desk, 'Recessed rose desk light', 1.86, .796, .343, 0x85536e);
 
   const drawer = new THREE.Group();
@@ -899,13 +1013,13 @@ function createDesk(parent, wood, alloy, trim) {
   const vapor = new THREE.Group();
   vapor.userData.ignorePicking = true;
   mug.add(vapor);
-  const puffs = Array.from({ length: 10 }, (_, i) => {
+  const puffs = Array.from({ length: 4 }, (_, i) => {
     const material = new THREE.SpriteMaterial({
       map: steamMap, color: 0xe1edf2, transparent: true, opacity: 0, depthWrite: false,
     });
     const sprite = new THREE.Sprite(material);
     vapor.add(sprite);
-    return { sprite, age: i / 10, seed: i * 1.78 };
+    return { sprite, age: i / 4, seed: i * 1.78 };
   });
   let steamBoost = 0;
   mug.userData.interactable = { label: '点击查看马克杯', sound: 'mug', onClick: () => { steamBoost = 1; } };
@@ -920,13 +1034,14 @@ function createDesk(parent, wood, alloy, trim) {
     nautical.update(delta);
     steamBoost *= Math.exp(-1.25 * delta);
     for (const puff of puffs) {
-      puff.age = (puff.age + delta * (0.36 + 1.08 * steamBoost)) % 1;
-      const spread = 0.016 + 0.047 * puff.age;
-      puff.sprite.position.set(Math.sin(puff.age * 4.9 + puff.seed) * spread,
-        0.10 + puff.age * (0.38 + 0.17 * steamBoost), Math.cos(puff.seed) * spread);
-      const size = 0.085 + 0.15 * puff.age;
-      puff.sprite.scale.set(size, size * 1.45, 1);
-      puff.sprite.material.opacity = Math.sin(puff.age * Math.PI) * (0.24 + 0.13 * steamBoost);
+      puff.age = (puff.age + delta * (.27 + .56 * steamBoost)) % 1;
+      const t = puff.age, curl = t * 7.8 + puff.seed;
+      puff.sprite.position.set(-.145 * t + Math.sin(curl) * (.008 + .044 * t),
+        .093 + t * (.27 + .06 * steamBoost), .038 * Math.cos(curl) * t);
+      const size = .057 + .138 * t;
+      puff.sprite.scale.set(size, size * 1.81, 1);
+      puff.sprite.material.rotation = .36 * Math.sin(curl + .9);
+      puff.sprite.material.opacity = Math.sin(t * Math.PI) * (.14 + .15 * steamBoost);
     }
   }
   batchStaticMeshes(desk, () => 'Writing desk static trim', mesh => mesh.children.length === 0);
@@ -934,7 +1049,25 @@ function createDesk(parent, wood, alloy, trim) {
   for (const child of desk.children) if (child.isMesh || child.isLight) freezeTransform(child);
   batchStaticMeshes(drawer, () => 'Drawer fittings', mesh => mesh.children.length === 0);
   for (const child of drawer.children) if (child.isMesh) freezeTransform(child);
-  return { collider, drawerCollider, toggleDrawer, update,
+  // These anchors are in desk space. Keep the patches on the writing surface
+  // while the props rise, including the hat's independent bounce.
+  const contacts = [
+    [mug, .38, .34], [details.plate, .43, .43], [details.clock, .72, .31, 'box'],
+    [nautical.hat, .60, .58], [nautical.pose, .49, .46],
+  ].map(([object, width, depth, shape]) => {
+    const patch = createFloorContact(object.name + ' contact', width, depth, .74, shape);
+    patch.position.y = 1.003;
+    desk.add(patch);
+    return { object, patch, rest: object.position.y };
+  });
+  function syncContacts() {
+    for (const { object, patch, rest } of contacts) {
+      const hop = object === nautical.hat ? nautical.topper.position.y : 0;
+      updateFloorContact(patch, object.position, object.position.y + hop - rest);
+      patch.rotation.z = object.rotation.y;
+    }
+  }
+  return { collider, drawerCollider, toggleDrawer, update, syncContacts,
     interactableTargets: [
       ...drawer.children, ...details.targets, ...nautical.targets, ...mug.children.filter(child => child.isMesh),
     ] };
@@ -955,7 +1088,10 @@ export function createFurniture(environment, applyGiftLighting) {
     interactableTargets: [...bed.interactableTargets, ...stocking.interactableTargets, ...desk.interactableTargets],
     toggleBlanket: bed.toggleBlanket, toggleDrawer: desk.toggleDrawer,
     revealBedCard: bed.revealCard, shakeStocking: stocking.shakeCenter,
-    syncKumashi: kumashi.update,
+    syncContacts() {
+      kumashi.update();
+      desk.syncContacts();
+    },
     update(delta) {
       bed.update(delta);
       stocking.update(delta);

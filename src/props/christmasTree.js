@@ -38,7 +38,8 @@ function pineSprig(detail = true) {
       x + dz * side, y, z - dx * side,
       x + dx * 0.44, y + dy * 0.39 + width, z + dz * 0.46,
       x + dx, y + dy, z + dz);
-    for (const strength of [0.63, 0.68, 0.86, 1]) {
+    // Darken the interior of each spray, leaving the tips to catch the light.
+    for (const strength of [0.38, 0.43, 0.72, 1]) {
       const value = strength * brightness;
       colors.push(value * 0.93, value, value * 0.94);
     }
@@ -132,6 +133,12 @@ function makeRug() {
       ctx.arc(256, 256, ring * 1.49, 0, tau);
       ctx.stroke();
     }
+    if (relief) {
+      ctx.fillStyle = 'rgba(210,210,210,.27)';
+      for (let y = 0; y < 512; y += 2) {
+        for (let x = 0; x < 512; x += 4) ctx.fillRect(x + y % 4, y, 2, 1);
+      }
+    }
     for (let i = 0; i < 8500; i++) {
       ctx.fillStyle = relief ? 'rgba(236,236,236,0.28)' : 'rgba(213,165,112,0.16)';
       ctx.fillRect(rand() * 512, rand() * 512, 0.9 + rand() * 2, 1);
@@ -155,6 +162,50 @@ function batchDecorations(parent, name, geometry, material, entries, palette) {
   batch.computeBoundingSphere();
   parent.add(batch);
   return batch;
+}
+
+// Draw the filament and its glow together. A hard mesh only a pixel wide
+// would gain or lose a large part of its brightness between MSAA samples.
+function bulbMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { halo: { value: 0 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true,
+    vertexShader: /* glsl */ `
+      varying vec2 offset;
+      varying vec3 tint;
+      varying float size;
+      void main() {
+        vec4 center = modelViewMatrix * instanceMatrix[3];
+        // The unmodelled dense core of the tree blocks the far side of the
+        // string. Fade it gradually before it peeks through tiny needle gaps.
+        vec3 radial = instanceMatrix[3].xyz * vec3(1., 0., 1.);
+        float facing = dot(normalize(mat3(modelViewMatrix) * radial), normalize(-center.xyz));
+        tint = instanceColor * mix(.06, 1., smoothstep(-.8, -.04, facing));
+        size = instanceMatrix[0].x;
+        center.xy += position.xy * size;
+        center.z += .005 * size;
+        offset = uv * 2.0 - 1.0;
+        gl_Position = projectionMatrix * center;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 offset;
+      varying vec3 tint;
+      varying float size;
+      uniform float halo;
+      void main() {
+        float d = dot(offset, offset);
+        // Widen the Gaussian by the projected pixel footprint and conserve
+        // its integral, including in the low-resolution deck reflection.
+        vec2 pixel = dFdx(offset);
+        float width2 = .009 + .72 * dot(pixel, pixel);
+        float filament = 2.6 * (.009 / width2) * exp(-d / width2);
+        float glow = halo * size * size * (.42 * exp(-38.0 * d) + .086 * exp(-5.0 * d));
+        // Add radiance without changing the coverage read by bloom.
+        gl_FragColor = vec4(tint * (filament * vec3(1., .71, .29) + glow * vec3(1., .49, .15)), 0.);
+      }
+    `,
+  });
 }
 
 function crownGeometry() {
@@ -192,7 +243,7 @@ function crownGeometry() {
   return geometry;
 }
 
-export function createChristmasTree(camera) {
+export function createChristmasTree() {
   const group = new THREE.Group();
   group.name = 'Christmas tree';
   const tree = new THREE.Group();
@@ -238,7 +289,7 @@ export function createChristmasTree(camera) {
   const interactableTargets = [pickHull];
 
   const rand = seededRandom(142391);
-  const branchColors = [0x234e37, 0x315d40, 0x375b41, 0x446447, 0x274735, 0x3a684c].map(hex => new THREE.Color(hex));
+  const branchColors = [0x154638, 0x245d4d, 0x235548, 0x38695b, 0x123e36, 0x326455].map(hex => new THREE.Color(hex));
   const branches = [];
   const innerBranches = [];
   for (let level = 0; level < whorls; level++) {
@@ -297,16 +348,6 @@ export function createChristmasTree(camera) {
   }
   const outer = addFoliage('Tree branch instances', branches);
   const inner = addFoliage('Interior tree sprigs', innerBranches);
-  const treeCenter = new THREE.Vector3(X, 1.3, Z);
-  function setBranchDetail() {
-    const high = state.quality === 'HIGH';
-    const close = camera.position.distanceToSquared(treeCenter) < 3 ** 2;
-    outer.foliage.geometry = outer.depth.geometry = high ? fullSprig : simpleSprig;
-    inner.foliage.geometry = inner.depth.geometry = high && close ? fullSprig : simpleSprig;
-    outer.depth.visible = inner.depth.visible = high;
-  }
-  on('quality', setBranchDetail);
-  setBranchDetail();
 
   const crown = add(tree, crownGeometry(), new THREE.MeshStandardMaterial({
     color: 0xefc479, metalness: .55, roughness: .31, emissive: 0xffbe68, emissiveIntensity: 1.56,
@@ -332,18 +373,19 @@ export function createChristmasTree(camera) {
   halo.position.set(.032, 2.76, -.15);
   halo.scale.set(.88, .88, 1);
   tree.add(halo);
-  const amber = 0xffb85c;
-  const lowerLight = new THREE.PointLight(amber, 5.35, 4.2, 2);
+  // Model the distributed lights more gently up close than a single bare bulb.
+  const amber = 0xffcc92;
+  const lowerLight = new THREE.PointLight(amber, 2.35, 4.2, 1.25);
   lowerLight.name = 'Tree amber light at the presents';
   lowerLight.position.set(1.77, 1.06, -1.45);
-  const upperLight = new THREE.PointLight(amber, 1.85, 3.2, 2);
+  const upperLight = new THREE.PointLight(amber, 1.38, 3.2, 1.45);
   upperLight.name = 'Tree amber light near the crown';
   upperLight.position.set(2.01, 2.61, -1.71);
   lowerLight.layers.enable(deckReflectionLayer);
   upperLight.layers.enable(deckReflectionLayer);
   group.add(lowerLight, upperLight);
 
-  const bulbBases = [0xfff3e6, 0xffe8cc, 0xffffff, 0xfff6e5, 0xffedd2].map(hex => new THREE.Color(hex));
+  const bulbBases = [0xffdec0, 0xffc48c, 0xfff9ea, 0xffe6ce, 0xffd49b].map(hex => new THREE.Color(hex));
   const ornamentColors = [0x913852, 0xd7a14d, 0x40323b, 0x763247, 0xe9b965].map(hex => new THREE.Color(hex));
   const bulbs = [];
   const ornaments = [];
@@ -367,11 +409,35 @@ export function createChristmasTree(camera) {
     ornaments.push({ position: shellPoint(angle, y, -0.025 + rand() * 0.044),
       scale: 0.065 + rand() * 0.029, palette: i % ornamentColors.length });
   }
-  const bulbFinish = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffcf75).multiplyScalar(1.89) });
-  const lights = batchDecorations(tree, 'Tree light instances', new THREE.IcosahedronGeometry(.008, 0),
+  const warmth = halo.clone();
+  warmth.material = halo.material.clone();
+  warmth.name = 'Tree candlelight veil';
+  warmth.position.set(-.32,1.48,.36);
+  warmth.scale.set(1.5,2.22,1);
+  tree.add(warmth);
+  const bulbFinish = bulbMaterial();
+  const lights = batchDecorations(tree, 'Tree light instances', new THREE.PlaneGeometry(.15, .15),
     bulbFinish, bulbs, bulbBases);
   lights.instanceColor.setUsage(THREE.DynamicDrawUsage);
   lights.layers.enable(deckReflectionLayer);
+  function setTreeQuality(quality) {
+    const cinema = quality === 'CINEMA';
+    // Keep the occluding needles identical as the viewer walks past the tree.
+    inner.foliage.geometry = inner.depth.geometry = cinema ? fullSprig : simpleSprig;
+    warmth.visible = cinema;
+    rug.material.bumpScale = cinema ? .006 : .012;
+    lowerLight.intensity = cinema ? 2.93 : 2.35;
+    bulbFinish.uniforms.halo.value = Number(cinema);
+    crown.material.emissive.setHex(cinema ? 0xffb35b : 0xffbe68);
+    crown.material.emissiveIntensity = cinema ? .69 : .95;
+    halo.material.opacity = cinema ? .34 : .44;
+    for (const mesh of [outer.foliage, outer.depth, inner.foliage, inner.depth]) {
+      if (cinema) mesh.layers.enable(deckReflectionLayer);
+      else mesh.layers.disable(deckReflectionLayer);
+    }
+  }
+  on('quality', setTreeQuality);
+  setTreeQuality(state.quality);
   const ornamentSphere = new THREE.SphereGeometry(1, 20, 14);
   const fruitMap = decorationTexture(384, ctx => {
     ctx.fillStyle = '#793b62';
@@ -545,15 +611,16 @@ export function createChristmasTree(camera) {
   }
 
   function update(delta) {
-    setBranchDetail();
     elapsed += delta;
     spectrum = THREE.MathUtils.damp(spectrum, state.audioLevel, 6, delta);
     if (group.visible && elapsed - lastLightingUpdate >= 1 / 30) {
       lastLightingUpdate = elapsed;
+      const film = state.quality === 'CINEMA';
+      const pulse = film ? .028 * Math.sin(elapsed * .59) : 0;
+      warmth.material.opacity = .092 + .35 * pulse;
       bulbs.forEach(({ palette, phase }, index) => {
-        const breath = .092 * Math.sin(elapsed * (1.35 + palette * .13) + phase);
-        const flicker = .026 * Math.sin(elapsed * 4.2 + phase * 2.5);
-        lights.setColorAt(index, bulbTint.copy(bulbBases[palette]).multiplyScalar(.98 + breath + flicker + spectrum * .062));
+        const breath = pulse + (film ? .029 : .055) * Math.sin(elapsed * (film ? .52 + palette * .04 : 1.35 + palette * .13) + phase);
+        lights.setColorAt(index, bulbTint.copy(bulbBases[palette]).multiplyScalar(.98 + breath + spectrum * .062));
       });
       lights.instanceColor.needsUpdate = true;
     }

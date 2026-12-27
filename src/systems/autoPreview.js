@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 
 export const previewDuration = 61.7;
-export const manualFov = aspect => THREE.MathUtils.lerp(64, 57, THREE.MathUtils.smoothstep(aspect, .4, .8));
+// Leave room for the crown and foreground parcels on laptop displays.
+export function manualFov(aspect, inCabin) {
+  if (inCabin) return THREE.MathUtils.lerp(66, 61, THREE.MathUtils.smoothstep(aspect, 1.6, 2.1));
+  return THREE.MathUtils.lerp(64, 57, THREE.MathUtils.smoothstep(aspect, .4, .8));
+}
 const resetDuration = .72;
 const overview = { widenFrom: 14.18, arrive: 16.2, lift: 16.55, holdUntil: 18.8, closeBy: 20.3 };
 const windowPass = { approach: 36.0, outside: 37.5, returning: 57.55, inside: 58.8 };
@@ -117,6 +121,7 @@ export function createAutoPreview(camera, windowZ, actions) {
   function frame(fade = 0) {
     const fov = sample(time, camera.position, target);
     camera.lookAt(target);
+    camera.focus = camera.position.distanceTo(target);
     const exterior = time >= windowPass.outside && time <= windowPass.returning ||
       time >= windowPass.approach && time <= windowPass.inside && camera.position.z < windowZ;
     return { fov, exterior, fade };
@@ -124,6 +129,7 @@ export function createAutoPreview(camera, windowZ, actions) {
 
   function restart() {
     time = nextCue = transition = 0;
+    camera.focus = 10;
   }
 
   function resetFrame(delta) {

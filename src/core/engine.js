@@ -3,6 +3,7 @@ import { SparkRenderer } from '@sparkjsdev/spark';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createComposer } from './postprocessing.js';
 import { on, state } from './state.js';
+import { qualityProfiles } from './quality.js';
 
 const shadeStops = [
   [0, 'rgba(4,3,6,0)'],
@@ -44,7 +45,7 @@ export function createEngine(canvas, scene, camera) {
   const spark = new SparkRenderer({ renderer, minSortIntervalMs: 42, lodSplatCount: 60_000 });
   scene.add(spark);
 
-  const composer = createComposer(renderer, scene, camera);
+  const { composer, configure, setView } = createComposer(renderer, scene, camera);
 
   function invalidateShadows() {
     renderer.shadowMap.needsUpdate = true;
@@ -55,17 +56,24 @@ export function createEngine(canvas, scene, camera) {
   function resize() {
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
-    const high = state.quality === 'HIGH';
-    const ratio = Math.min(window.devicePixelRatio || 1, high ? 1.5 : 1);
+    const profile = qualityProfiles[state.quality];
+    const ratio = Math.min(window.devicePixelRatio || 1, profile.pixelRatio);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
-    if (high) {
-      if (ratio !== composerRatio) composer.setPixelRatio(ratio);
-      composerRatio = ratio;
-      composer.setSize(width, height);
-    }
+    if (ratio !== composerRatio) composer.setPixelRatio(ratio);
+    composerRatio = ratio;
+    composer.setSize(width, height);
+  }
+
+  function setQuality(quality) {
+    const profile = qualityProfiles[quality];
+    renderer.toneMappingExposure = profile.exposure;
+    configure(profile, quality === 'CINEMA');
+    vignette.style.opacity = quality === 'CINEMA' ? '.72' : '1';
+    invalidateShadows();
+    resize();
   }
 
   function watchPixelRatio() {
@@ -136,11 +144,11 @@ export function createEngine(canvas, scene, camera) {
 
   function render(delta = 0) {
     renderer.info.reset();
+    setView(state.mode === 'IN_CABIN', state.autoPreview);
     const deferShadows = renderer.shadowMap.needsUpdate && !shadowCastersVisible;
     if (deferShadows) renderer.shadowMap.needsUpdate = false;
     try {
-      if (state.quality === 'HIGH') composer.render(delta);
-      else renderer.render(scene, camera);
+      composer.render(delta);
     } finally {
       if (deferShadows) renderer.shadowMap.needsUpdate = true;
     }
@@ -158,6 +166,7 @@ export function createEngine(canvas, scene, camera) {
       ctx.scale(photo.width, photo.height);
       const shade = ctx.createRadialGradient(0.5, 0.46, 0, 0.5, 0.46, Math.hypot(0.5, 0.54));
       for (const [stop, color] of shadeStops) shade.addColorStop(stop, color);
+      ctx.globalAlpha = Number(vignette.style.opacity);
       ctx.fillStyle = shade;
       ctx.fillRect(0, 0, 1, 1);
     }
@@ -169,10 +178,10 @@ export function createEngine(canvas, scene, camera) {
     return png;
   }
 
-  on('quality', resize);
+  on('quality', setQuality);
   on('lightingPreset', invalidateShadows);
   window.addEventListener('resize', resize);
-  resize();
+  setQuality(state.quality);
   watchPixelRatio();
   invalidateShadows();
 

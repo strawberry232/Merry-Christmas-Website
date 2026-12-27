@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { SplatMesh } from '@sparkjsdev/spark';
-import { emit, registerMovableProp, state, unregisterMovableProp } from '../core/state.js';
+import { emit, on, registerMovableProp, state, unregisterMovableProp } from '../core/state.js';
 import { freezeTransform } from '../core/staticTransform.js';
 import { giftFillSettings, loadGiftAsset, makeProceduralGift } from './giftModels.js';
 import { createGiftBursts } from './giftBurst.js';
+import { bindCabinModelLook } from '../world/cabinModelLook.js';
+import { deckReflectionLayer } from '../world/deckReflection.js';
+import { createFloorContact, setContactFootprint, updateFloorContact } from '../world/floorContact.js';
 
 const maxActiveEffects = 2;
 
@@ -39,7 +42,8 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
     target.position.set(0, .252, 0);
     display.add(target);
     root.add(display);
-    const shadow = giftBursts.createContactShadow();
+    const shadow = createFloorContact(`Revealed ${config.id} contact shadow`, .73, .62, .65);
+    shadow.position.y = .009;
     shadow.visible = false;
     const burst = giftBursts.create(shell);
     group.add(root, shadow, burst.mesh);
@@ -57,6 +61,13 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
     let asset = config.mode === 'procedural' ? makeProceduralGift(config.id, false) : undefined;
     let loading;
     let disposed = false;
+    let unbindModel;
+    const updateReflection = quality => asset?.node.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      if (quality === 'CINEMA') mesh.layers.enable(deckReflectionLayer);
+      else mesh.layers.disable(deckReflectionLayer);
+    });
+    const unbindReflection = on('quality', updateReflection);
 
     function prepareAsset() {
       if (asset) return Promise.resolve(asset);
@@ -68,6 +79,11 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
           asset = result;
           lighting.apply(result.node);
           if (result.bounds) result.node.traverse(freezeTransform);
+          // Keep model transforms and albedo maps intact in both tiers.
+          if (config.id === 'gift-2') {
+            unbindModel = bindCabinModelLook(result.node, { reflection: .82, warmth: [1.025, 1.004, .974] });
+          }
+          updateReflection(state.quality);
         }
         return asset;
       });
@@ -96,7 +112,7 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
       target.position.set(0, .252, 0);
       target.scale.setScalar(1);
       activate(burst);
-      burst.start(origin, orientation, state.zeroGravity, state.quality === 'HIGH');
+      burst.start(origin, orientation, state.zeroGravity, true);
       void prepareAsset();
     }
 
@@ -139,6 +155,7 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
         const volume = { kind: 'gift', radius: .43, centerY: .40, halfExtents: [.32, .41, .34], initialPosition: anchor };
         if (asset.bounds) {
           const size = asset.bounds.getSize(new THREE.Vector3());
+          setContactFootprint(shadow, size.x * 1.35 + .11, size.z * 1.35 + .11);
           asset.bounds.getCenter(target.position);
           target.scale.set((size.x + .05) / .58, (size.y + .05) / .51, (size.z + .05) / .50);
           const base = Math.min(asset.bounds.min.y, 0) - .025;
@@ -170,18 +187,19 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
       if (asset.node instanceof SplatMesh) asset.node.opacity = .22 + .78 * arrival;
       if (group.visible) placeFill(arrival);
 
+    }
+
+    function syncContact() {
+      if (visibleAt < 0) return;
+      const progress = Math.min((age - visibleAt) / .48, 1);
       const feet = (asset.bounds?.min.y ?? 0) * display.scale.y;
-      const height = Math.max(0, root.position.y + display.position.y + feet);
-      shadow.visible = height < 1.30;
-      if (shadow.visible) {
-        shadow.position.set(root.position.x, .007, root.position.z);
-        shadow.scale.set(.73 + height * .24, .62 + height * .22, 1);
-        shadow.material.opacity = arrival * .65 * Math.exp(-height * 2.8);
-      }
+      updateFloorContact(shadow, root.position, root.position.y + display.position.y + feet,
+        1 - (1 - progress) ** 3);
+      shadow.rotation.z = facingYaw + root.rotation.y;
     }
 
     const reveal = {
-      root, target, open, close, tap, update, burst,
+      root, target, open, close, tap, update, burst, syncContact,
       preload: () => config.mode === 'splat' ? Promise.resolve() : prepareAsset(),
       get proceduralSplat() { return config.mode === 'procedural' ? asset.node : undefined; },
       get hasSplats() { return visibleAt >= 0 && asset.node instanceof SplatMesh; },
@@ -190,6 +208,8 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
       dispose() {
         disposed = true;
         close();
+        unbindReflection();
+        unbindModel?.();
         asset?.dispose();
         burst.dispose();
         shadow.material.dispose();
@@ -216,7 +236,7 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
     burstBall(origin, color) {
       const burst = ballBursts.find(effect => !activeEffects.has(effect)) ?? activeEffects.values().next().value;
       activate(burst);
-      burst.start(origin, color, state.zeroGravity, state.quality === 'HIGH');
+      burst.start(origin, color, state.zeroGravity, true);
     },
     get hasSplats() {
       if (!group.visible) return false;
@@ -226,12 +246,14 @@ export function createSplatEffects(bounds, environment, camera, lighting) {
     },
     update(elapsed) {
       const delta = Math.min(elapsed, .05);
-      const high = state.quality === 'HIGH';
       for (const effect of activeEffects) {
-        if (!effect.update(delta, high)) stop(effect);
+        if (!effect.update(delta, true)) stop(effect);
       }
       for (const gift of gifts) gift.update(delta);
       lighting.update(group.visible);
+    },
+    syncFloorContacts() {
+      for (const gift of gifts) gift.syncContact();
     },
     dispose() {
       for (const gift of gifts) gift.dispose();
